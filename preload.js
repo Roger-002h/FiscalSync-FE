@@ -77,7 +77,15 @@ contextBridge.exposeInMainWorld('fiscalAPI', {
     generarVentasZip: (params) => ipcRenderer.invoke('fe-ventas-comprimir', params),
 
     // ── Eliminar TODOS los datos de una empresa (clientes FE, carpetas, sesión del portal)
-    eliminarDatosEmpresaFE: (empresaId, empresaNombre) => ipcRenderer.invoke('fe-eliminar-empresa-datos', { empresaId, empresaNombre })
+    eliminarDatosEmpresaFE: (empresaId, empresaNombre) => ipcRenderer.invoke('fe-eliminar-empresa-datos', { empresaId, empresaNombre }),
+
+    // ── Facturación Electrónica: enviar documentos por WhatsApp Web ─────
+    // Abre el enlace oficial de WhatsApp Web (chat del número, mensaje
+    // prellenado SIN enviar) y muestra en su carpeta el JSON y el PDF de la
+    // venta para que el usuario los adjunte a mano. No toca los archivos.
+    // params: { telefono (con código de país), mensaje, archivos: [jsonPath, pdfPath] }
+    // Devuelve: { ok: true } | { error }
+    abrirWhatsAppFE: (params) => ipcRenderer.invoke('fe-whatsapp-abrir', params)
 });
 
 // ── electronAPI — usado por el módulo de Correo ──────────────────────────

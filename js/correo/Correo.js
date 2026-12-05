@@ -412,6 +412,10 @@
         var doc = {
             numDoc: '', tipo: '', tipoCodigo: '',
             nombreCliente: '', nitCliente: '', correoCliente: '',
+            // AGREGADO — Envío por WhatsApp: teléfono del receptor tomado del
+            // MISMO JSON de la venta (cada venta trae el suyo). Solo se lee y
+            // se guarda; el envío por correo no lo usa.
+            telefonoCliente: '',
             fecha: '', monto: '', estado: 'pendiente',
             pdfPath: '', jsonPath: '', fechaEnvio: '',
             // Implementación 01 — Código de Generación del DTE, usado como
@@ -455,6 +459,15 @@
         // Si no hay correo en receptor, buscar en campos de nivel raíz
         if (!doc.correoCliente) {
             doc.correoCliente = json.correo || json.email || json.correoReceptor || '';
+        }
+
+        // AGREGADO — Envío por WhatsApp: teléfono del receptor. Mismo criterio
+        // que el correo: primero los campos del receptor (en el DTE oficial es
+        // receptor.telefono) y, si no hay, algunos campos de nivel raíz.
+        doc.telefonoCliente = String(receptor.telefono || receptor.celular || receptor.tel
+            || receptor.phone || receptor.telefonoCelular || receptor.numeroTelefono || '').trim();
+        if (!doc.telefonoCliente) {
+            doc.telefonoCliente = String(json.telefono || json.celular || json.telefonoReceptor || '').trim();
         }
 
         // Monto

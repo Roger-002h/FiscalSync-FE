@@ -4042,9 +4042,9 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path stroke-linecap="round" stroke-linejoin="round" d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>
             Reportes
         </button>
-        <button onclick="_feCorreoToggleDropdown(event)" class="electron-no-drag" title="Correo" id="btnFeCorreo" style="display:flex;align-items:center;justify-content:center;gap:6px;height:42px;padding:0 14px;border-radius:10px;background:var(--rp-inset);border:1px solid var(--rp-border-strong);color:var(--rp-text-secondary);cursor:pointer;flex-shrink:0;font-size:12px;font-weight:600;">
+        <button onclick="_feCorreoToggleDropdown(event)" class="electron-no-drag" title="Envíos" id="btnFeCorreo" style="display:flex;align-items:center;justify-content:center;gap:6px;height:42px;padding:0 14px;border-radius:10px;background:var(--rp-inset);border:1px solid var(--rp-border-strong);color:var(--rp-text-secondary);cursor:pointer;flex-shrink:0;font-size:12px;font-weight:600;">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><path stroke-linecap="round" stroke-linejoin="round" d="M22 6l-10 7L2 6"/></svg>
-            Correo
+            Envíos
             <span id="feCorreoBadgePendientes" style="display:none;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--rp-warning);color:#1a1200;font-size:9.5px;font-weight:800;align-items:center;justify-content:center;line-height:1;"></span>
         </button>
         <button onclick="_feClientesToggleDropdown(event)" class="electron-no-drag" title="Clientes" id="btnFeClientes" style="display:flex;align-items:center;justify-content:center;gap:6px;height:42px;padding:0 14px;border-radius:10px;background:var(--rp-inset);border:1px solid var(--rp-border-strong);color:var(--rp-text-secondary);cursor:pointer;flex-shrink:0;font-size:12px;font-weight:600;">
@@ -4574,7 +4574,7 @@
         <div id="feCorreoDropdown">
         <div class="fe-cor-header">
             <div style="display:flex;align-items:center;justify-content:space-between;">
-                <strong style="font-size:13px;color:var(--rp-text-primary);">Correo</strong>
+                <strong style="font-size:13px;color:var(--rp-text-primary);">Envíos</strong>
             </div>
             <div class="fe-cor-stats">
                 <div class="fe-cor-stat"><b id="feCorreoStatTotal">0</b><span>Docs.</span></div>
@@ -4612,7 +4612,7 @@
             <div style="display:flex;gap:6px;margin-top:8px;">
                 <button id="feCorreoTabDocsBtn" onclick="_feCorreoShowTab('docs')" class="correos-action-btn secondary" style="flex:1;padding:6px 8px;font-size:10.5px;">Documentos</button>
                 <button id="feCorreoTabHistBtn" onclick="_feCorreoShowTab('hist')" class="correos-action-btn secondary" style="flex:1;padding:6px 8px;font-size:10.5px;">Historial reciente</button>
-                <button id="feCorreoEnviarBtn" onclick="_feCorreoEnviarTodosPendientes()" title="Enviar todos los documentos pendientes" class="correos-action-btn secondary" style="padding:6px 8px;flex:0 0 auto;">
+                <button id="feCorreoEnviarBtn" onclick="_feCorreoEnviarTodosPendientes()" title="Enviar por correo todos los documentos pendientes" class="correos-action-btn secondary" style="padding:6px 8px;flex:0 0 auto;">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M22 2L11 13"/><path stroke-linecap="round" stroke-linejoin="round" d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
                 </button>
                 <button id="feCorreoLimpiarBtn" onclick="_feCorreoLimpiarHistorial()" title="Vaciar historial de envíos" class="correos-action-btn secondary" style="padding:6px 8px;font-size:10.5px;flex:0 0 auto;">
@@ -5349,45 +5349,90 @@
      del pedido). Reutiliza exactamente el mismo patrón visual que
      #correosConfigModal / #correosAdjuntosModal de arriba. ═══ -->
 <div id="feCorreoListoModal" class="fixed inset-0 modal-overlay z-50 hidden items-center justify-center p-4" style="display:none;">
-    <div class="bg-[var(--rp-surface)] border border-[var(--rp-border)] w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-        <header class="px-8 pt-7 pb-6 border-b border-[var(--rp-border)] bg-zinc-950/60 flex-shrink-0">
+    <div class="bg-[var(--rp-surface)] border border-[var(--rp-border)] w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden flex flex-col" style="max-height:90vh;">
+        <header class="border-b border-[var(--rp-border)] bg-zinc-950/60 flex-shrink-0" style="padding:20px 32px 16px;">
             <div class="flex justify-between items-start">
                 <div>
                     <p class="text-[10px] font-bold uppercase tracking-widest text-zinc-600 mb-1">Facturación Electrónica</p>
                     <h2 class="text-white font-semibold text-lg tracking-tight">Documento listo para enviar</h2>
                 </div>
-                <button onclick="_feCorreoListoEnviarDespues()" class="text-zinc-600 hover:text-white transition mt-1"><i data-lucide="x" class="w-5 h-5"></i></button>
+                <button id="feCorreoListoBtnX" onclick="_feCorreoListoEnviarDespues()" class="text-zinc-600 hover:text-white transition mt-1"><i data-lucide="x" class="w-5 h-5"></i></button>
             </div>
         </header>
-        <div class="px-8 py-7 space-y-4 overflow-y-auto">
+        <div class="space-y-4 overflow-y-auto" style="min-height:0;padding:20px 32px;">
             <input type="hidden" id="feCorreoListoIndex" value="-1">
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
-                <div>
-                    <label class="f-label">Cliente</label>
-                    <p id="feCorreoListoCliente" style="font-size:13px;font-weight:600;color:var(--rp-text-primary);margin-top:4px;">—</p>
+
+            <!-- Vista principal: datos del documento + dos bloques de envío independientes -->
+            <div id="feCorreoListoVista" class="space-y-4">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+                    <div>
+                        <label class="f-label">Cliente</label>
+                        <p id="feCorreoListoCliente" style="font-size:13px;font-weight:600;color:var(--rp-text-primary);margin-top:4px;">—</p>
+                    </div>
+                    <div>
+                        <label class="f-label">Tipo de documento</label>
+                        <p id="feCorreoListoTipo" style="font-size:13px;font-weight:600;color:var(--rp-text-primary);margin-top:4px;">—</p>
+                    </div>
+                    <div>
+                        <label class="f-label">N° de documento</label>
+                        <p id="feCorreoListoNumero" style="font-size:12px;font-family:monospace;color:var(--rp-text-secondary);margin-top:4px;">—</p>
+                    </div>
+                    <div>
+                        <label class="f-label">Archivo adjunto</label>
+                        <p id="feCorreoListoAdjunto" style="font-size:12px;color:var(--rp-success);font-weight:600;margin-top:4px;">—</p>
+                    </div>
                 </div>
-                <div>
-                    <label class="f-label">Tipo de documento</label>
-                    <p id="feCorreoListoTipo" style="font-size:13px;font-weight:600;color:var(--rp-text-primary);margin-top:4px;">—</p>
+
+                <!-- Bloque 1: correo electrónico (lógica de envío sin cambios) -->
+                <div id="feCorreoListoBloqueCorreo" style="border:1px solid var(--rp-border);border-radius:12px;padding:16px;margin-top:16px;">
+                    <label class="f-label">Correo del destinatario</label>
+                    <input type="email" id="feCorreoListoCorreo" class="f-input" placeholder="cliente@correo.com">
+                    <p id="feCorreoListoCorreoAviso" style="font-size:10px;color:var(--rp-text-secondary);margin-top:5px;">Detectado automáticamente desde el documento. Puedes corregirlo antes de enviar — el cambio aplica solo a este envío.</p>
+                    <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+                        <button id="feCorreoListoBtnEnviar" onclick="_feCorreoListoEnviarAhora()" class="px-8 py-2 bg-white text-black text-xs font-bold rounded-lg hover:bg-zinc-200 transition">Enviar por correo</button>
+                    </div>
                 </div>
-                <div>
-                    <label class="f-label">N° de documento</label>
-                    <p id="feCorreoListoNumero" style="font-size:12px;font-family:monospace;color:var(--rp-text-secondary);margin-top:4px;">—</p>
-                </div>
-                <div>
-                    <label class="f-label">Archivo adjunto</label>
-                    <p id="feCorreoListoAdjunto" style="font-size:12px;color:var(--rp-success);font-weight:600;margin-top:4px;">—</p>
+
+                <!-- Bloque 2: WhatsApp Web (el envío lo confirma el usuario dentro de WhatsApp) -->
+                <div id="feWaBloque" style="border:1px solid var(--rp-border);border-radius:12px;padding:16px;margin-top:16px;">
+                    <label class="f-label">Teléfono del destinatario</label>
+                    <input type="tel" id="feWaTelefono" class="f-input" placeholder="+503 7000-0000" oninput="_feWaTelefonoCambio()">
+                    <p id="feWaAviso" style="font-size:10px;color:var(--rp-text-secondary);margin-top:5px;"></p>
+                    <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+                        <button id="feWaBtnAbrir" onclick="_feWaAbrirAsistente()" class="px-8 py-2 text-xs font-bold rounded-lg transition" style="border:1px solid var(--rp-success);color:var(--rp-success);background:transparent;">Enviar por WhatsApp</button>
+                    </div>
                 </div>
             </div>
-            <div>
-                <label class="f-label">Correo del destinatario</label>
-                <input type="email" id="feCorreoListoCorreo" class="f-input" placeholder="cliente@correo.com">
-                <p style="font-size:10px;color:var(--rp-text-secondary);margin-top:5px;">Detectado automáticamente desde el documento. Puedes corregirlo antes de enviar — el cambio aplica solo a este envío.</p>
+
+            <!-- Asistente de WhatsApp: se muestra dentro de este mismo modal -->
+            <div id="feWaPanel" style="display:none;">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+                    <div>
+                        <label class="f-label">Destinatario</label>
+                        <p id="feWaPanelCliente" style="font-size:13px;font-weight:600;color:var(--rp-text-primary);margin-top:2px;">—</p>
+                    </div>
+                    <div>
+                        <label class="f-label">WhatsApp</label>
+                        <p id="feWaPanelTelefono" style="font-size:13px;font-family:monospace;color:var(--rp-text-primary);margin-top:2px;">—</p>
+                    </div>
+                </div>
+                <div style="margin-top:12px;">
+                    <label class="f-label">Documentos preparados <span style="color:var(--rp-success);text-transform:none;letter-spacing:0;">· ✓ localizados</span></label>
+                    <div id="feWaPanelArchivos" style="display:flex;flex-direction:column;gap:5px;margin-top:5px;"></div>
+                </div>
+                <div style="margin-top:12px;">
+                    <label class="f-label">Mensaje <span style="color:var(--rp-text-secondary);text-transform:none;letter-spacing:0;font-weight:400;">· nunca se envía automáticamente</span></label>
+                    <textarea id="feWaMensaje" class="f-input" rows="11" style="resize:vertical;margin-top:5px;"></textarea>
+                </div>
+                <p style="font-size:10px;color:var(--rp-text-secondary);line-height:1.45;margin-top:10px;">Se abrirá WhatsApp Web y los dos documentos quedarán copiados. En el chat presiona <strong style="color:var(--rp-text-primary);">Ctrl+V</strong>, revisa los archivos y pulsa enviar tú mismo.</p>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;">
+                    <button onclick="_feWaVolver()" class="px-5 py-2 text-xs font-medium text-zinc-400 hover:text-white transition">Volver</button>
+                    <button id="feWaBtnContinuar" onclick="_feWaContinuar()" class="text-xs font-bold rounded-lg transition" style="padding:12px 36px;border:1px solid var(--rp-success);color:var(--rp-success);background:transparent;">Continuar en WhatsApp</button>
+                </div>
             </div>
         </div>
-        <footer class="px-8 py-5 border-t border-[var(--rp-border)] flex justify-end gap-3 bg-zinc-950/60 flex-shrink-0">
-            <button onclick="_feCorreoListoEnviarDespues()" class="px-6 py-2 text-xs font-medium text-zinc-400 hover:text-white transition">Enviar después</button>
-            <button onclick="_feCorreoListoEnviarAhora()" class="px-8 py-2 bg-white text-black text-xs font-bold rounded-lg hover:bg-zinc-200 transition">Enviar ahora</button>
+        <footer id="feCorreoListoFooter" class="border-t border-[var(--rp-border)] flex justify-end gap-3 bg-zinc-950/60 flex-shrink-0" style="padding:10px 32px;">
+            <button id="feCorreoListoBtnDespues" onclick="_feCorreoListoEnviarDespues()" class="px-6 py-2 text-xs font-medium text-zinc-400 hover:text-white transition">Enviar después</button>
         </footer>
     </div>
 </div>

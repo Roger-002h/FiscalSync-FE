@@ -105,7 +105,7 @@
         var nombre = document.getElementById('facturacionElecEmpresaNombre');
         if (nombre) nombre.innerText = emp ? emp.razon : 'Empresa';
         _feEmpresaRenderLista(emp ? emp.id : null);
-        // El botón "Correo" solo se muestra si la empresa activa tiene el correo configurado.
+        // El botón "Envíos" se muestra siempre que haya empresa activa (WhatsApp no depende del correo configurado).
         if (typeof _feCorreoActualizarVisibilidad === 'function') _feCorreoActualizarVisibilidad(emp);
     }
 

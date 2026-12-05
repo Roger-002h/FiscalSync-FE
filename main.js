@@ -692,6 +692,24 @@ function _feGetFacturacionDir(mesLabel, empresaNombre) {
   return facturacionDir;
 }
 
+// CORRECCIÓN — Misma ruta que devuelve _feGetFacturacionDir, pero SOLO LA CALCULA:
+// no crea ninguna carpeta. Se usa en los procesos que únicamente consultan o
+// reorganizan lo que ya existe (entrar a Facturación Electrónica, resolver
+// adjuntos), para que una carpeta mensual solo nazca cuando hay un documento
+// que guardar (getExportDir / _feGetFacturacionDir siguen creándola al guardar).
+function _feFacturacionDirSinCrear(mesLabel, empresaNombre) {
+  const cfg = readExportConfig();
+  const customRoot = cfg.pdfPath;
+  const rootBase = (customRoot && fs.existsSync(customRoot)) ? customRoot : app.getPath('desktop');
+  const yearMatch = String(mesLabel || '').match(/(\d{4})/);
+  const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
+  return path.join(
+    rootBase, FE_EXPORT_ROOT_NAME, 'FiscalSync ' + year,
+    'FiscalSync - ' + sanitizeFolderName(mesLabel),
+    sanitizeFolderName(empresaNombre), 'Facturacion'
+  );
+}
+
 // ══════════════════════════════════════════════════════════════════════
 // AGREGADO NUEVO — Módulo de Reportes DTE (Anexo 1 Crédito Fiscal / Anexo 2
 // Consumidor Final): carpeta de destino para los PDF/CSV generados, dentro
@@ -1243,7 +1261,7 @@ function _feResolverUnAdjunto(currentPath, dir, codigoBase, ext) {
 
 ipcMain.handle('fe-resolver-adjuntos-correo', async (event, { pdfPath, jsonPath, mesLabel, empresaNombre, codigoBase } = {}) => {
   try {
-    const dir  = _feGetFacturacionDir(mesLabel, empresaNombre);
+    const dir  = _feFacturacionDirSinCrear(mesLabel, empresaNombre); // solo busca: no crea carpetas
     const pdf  = _feResolverUnAdjunto(pdfPath  || '', dir, codigoBase, '.pdf');
     const json = _feResolverUnAdjunto(jsonPath || '', dir, codigoBase, '.json');
     return {
@@ -1253,6 +1271,382 @@ ipcMain.handle('fe-resolver-adjuntos-correo', async (event, { pdfPath, jsonPath,
       jsonPath:  json.path,
       jsonOrigen: json.origen
     };
+  } catch (e) {
+    return { error: e.message };
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// AGREGADO — Envío de documentos por WhatsApp Web (asistente del modal
+// "Documento listo para enviar").
+// Solo hace dos cosas, ninguna sobre WhatsApp en sí:
+//   1) abre en el navegador predeterminado el enlace oficial de WhatsApp
+//      Web (https://web.whatsapp.com/send?phone=...&text=...), que deja el
+//      chat del número con el mensaje ESCRITO pero sin enviar;
+//   2) muestra el JSON y el PDF de la venta en su carpeta (solo lectura)
+//      para que el usuario los seleccione y los adjunte manualmente.
+// La URL se arma aquí con el número ya reducido a dígitos: el renderer no
+// puede pedir abrir una dirección arbitraria. No se copia, mueve ni
+// renombra ningún archivo (el respaldo queda intacto).
+// ══════════════════════════════════════════════════════════════════════
+// AGREGADO — Muestra varios archivos de UNA misma carpeta con TODOS seleccionados.
+// shell.showItemInFolder() solo puede seleccionar un archivo; en Windows se usa
+// la API del Explorador SHOpenFolderAndSelectItems (vía PowerShell, sin
+// instalar nada). Solo lectura: no copia, mueve ni renombra archivos. Si falla
+// (o no es Windows), se usa showItemInFolder con el primer archivo.
+function _feMostrarArchivosEnCarpeta(rutas) {
+  if (!Array.isArray(rutas) || !rutas.length) return;
+  const respaldo = function () { try { shell.showItemInFolder(rutas[0]); } catch (e) { /* no crítico */ } };
+  if (process.platform !== 'win32' || rutas.length < 2) { respaldo(); return; }
+  try {
+    const { execFile } = require('child_process');
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -TypeDefinition @'",
+      "using System;",
+      "using System.Runtime.InteropServices;",
+      "public static class FsSel {",
+      "    [DllImport(\"shell32.dll\", CharSet = CharSet.Unicode)]",
+      "    static extern int SHParseDisplayName(string name, IntPtr bc, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);",
+      "    [DllImport(\"shell32.dll\")]",
+      "    static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr[] apidl, uint dwFlags);",
+      "    [DllImport(\"shell32.dll\")]",
+      "    static extern IntPtr ILFindLastID(IntPtr pidl);",
+      "    [DllImport(\"shell32.dll\")]",
+      "    static extern void ILFree(IntPtr pidl);",
+      "    public static int Seleccionar(string carpeta, string[] archivos) {",
+      "        IntPtr pf; uint attr;",
+      "        int hr = SHParseDisplayName(carpeta, IntPtr.Zero, out pf, 0, out attr);",
+      "        if (hr != 0) return hr;",
+      "        IntPtr[] abs = new IntPtr[archivos.Length];",
+      "        IntPtr[] hijos = new IntPtr[archivos.Length];",
+      "        int n = 0;",
+      "        try {",
+      "            for (int i = 0; i < archivos.Length; i++) {",
+      "                IntPtr p;",
+      "                if (SHParseDisplayName(archivos[i], IntPtr.Zero, out p, 0, out attr) == 0) {",
+      "                    abs[n] = p; hijos[n] = ILFindLastID(p); n++;",
+      "                }",
+      "            }",
+      "            if (n == 0) return 1;",
+      "            IntPtr[] sel = new IntPtr[n];",
+      "            Array.Copy(hijos, sel, n);",
+      "            return SHOpenFolderAndSelectItems(pf, (uint)n, sel, 0);",
+      "        } finally {",
+      "            for (int i = 0; i < n; i++) ILFree(abs[i]);",
+      "            ILFree(pf);",
+      "        }",
+      "    }",
+      "}",
+      "'@",
+      "$rutas = @($env:FS_RUTAS_SEL -split '\\|')",
+      "$carpeta = Split-Path -Parent $rutas[0]",
+      "$r = [FsSel]::Seleccionar($carpeta, [string[]]$rutas)",
+      "if ($r -eq 0) { exit 0 } else { exit 1 }"
+    ].join('\n');
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+       '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { windowsHide: true, timeout: 20000, env: Object.assign({}, process.env, { FS_RUTAS_SEL: rutas.join('|') }) },
+      function (err) { if (err) respaldo(); }
+    );
+  } catch (e) { respaldo(); }
+}
+
+// AGREGADO — Copia los archivos al portapapeles de Windows como archivos (igual
+// que seleccionarlos en el Explorador y pulsar Ctrl+C), para que el usuario los
+// pegue en el chat con Ctrl+V. Es una operación normal del sistema operativo:
+// no interactúa con WhatsApp. No copia ni mueve nada en disco. Devuelve
+// { ok, detalle }: si ok es false, detalle explica el motivo y el handler
+// recurre a abrir la carpeta con los documentos.
+function _feCopiarArchivosAlPortapapeles(rutas) {
+  return new Promise(function (resolve) {
+    if (process.platform !== 'win32') { resolve({ ok: false, detalle: 'Copiar al portapapeles solo está disponible en Windows.' }); return; }
+    if (!Array.isArray(rutas) || !rutas.length) { resolve({ ok: false, detalle: 'No hay archivos para copiar.' }); return; }
+    try {
+      const { execFile } = require('child_process');
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "$rutas = @($env:FS_RUTAS_SEL -split '\\|')",
+        "$col = New-Object System.Collections.Specialized.StringCollection",
+        "foreach ($r in $rutas) { [void]$col.Add([string]$r) }",
+        "$ok = $false; $ultimo = ''",
+        "for ($i = 0; $i -lt 6 -and -not $ok; $i++) {",
+        "  try { [System.Windows.Forms.Clipboard]::SetFileDropList($col); $ok = $true }",
+        "  catch { $ultimo = $_.Exception.Message; Start-Sleep -Milliseconds 250 }",
+        "}",
+        "if (-not $ok) { [Console]::Error.WriteLine($ultimo); exit 1 }"
+      ].join('\n');
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+         '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+        { windowsHide: true, timeout: 15000, env: Object.assign({}, process.env, { FS_RUTAS_SEL: rutas.join('|') }) },
+        function (err, stdout, stderr) {
+          if (err) {
+            const detalle = String((stderr && String(stderr).trim()) || err.message || 'Error desconocido').slice(0, 500);
+            console.warn('[Facturación Electrónica] No se pudo copiar al portapapeles:', detalle);
+            resolve({ ok: false, detalle: detalle });
+          } else {
+            resolve({ ok: true, detalle: '' });
+          }
+        }
+      );
+    } catch (e) { resolve({ ok: false, detalle: e.message }); }
+  });
+}
+
+// AGREGADO — Indicador visual flotante «Presiona Ctrl + V para cargar los
+// documentos». Es una ventana propia de FiscalSync, siempre visible por encima de
+// las demás (incluido el navegador con WhatsApp Web), que NO toma el foco (para no
+// interferir con el Ctrl+V en el chat). Se queda visible hasta que el usuario
+// presiona Ctrl + V (o lo cierra con la «×» al pasar el cursor); al detectar el Ctrl + V
+// cambia a «Contenido pegado», se desvanece y se cierra sola. Diseño: píldora HUD
+// (punto verde pulsante + «Presionar Ctrl + V»). Se puede arrastrar para moverla.
+// Detección del Ctrl + V: un proceso PowerShell de solo lectura consulta cada 20 ms
+// si Ctrl y V están presionados (GetAsyncKeyState). NO bloquea ni consume la tecla
+// (el pegado llega normal a WhatsApp), NO registra ninguna otra tecla y se cierra
+// solo al detectar la combinación, al cerrar el aviso, al salir de la app o a los
+// 15 minutos.
+let _feIndicadorCtrlV = null;
+let _feVigiaCtrlV = null;
+
+function _feDetenerVigiaCtrlV() {
+  if (_feVigiaCtrlV) {
+    try { _feVigiaCtrlV.kill(); } catch (e) { /* ya terminó */ }
+    _feVigiaCtrlV = null;
+  }
+}
+
+function _feIniciarVigiaCtrlV(alDetectar) {
+  _feDetenerVigiaCtrlV();
+  if (process.platform !== 'win32') return;
+  try {
+    const { spawn } = require('child_process');
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -TypeDefinition @'",
+      "using System;",
+      "using System.Runtime.InteropServices;",
+      "public static class FsTeclas {",
+      "    [DllImport(\"user32.dll\")]",
+      "    static extern short GetAsyncKeyState(int vKey);",
+      "    public static bool CtrlV() {",
+      "        return (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x56) & 0x8000) != 0;",
+      "    }",
+      "}",
+      "'@",
+      "$limite = (Get-Date).AddMinutes(15)",
+      // Si Ctrl+V ya estaba presionado al arrancar, esperar a que se suelte
+      "while ([FsTeclas]::CtrlV()) { Start-Sleep -Milliseconds 30 }",
+      "while ((Get-Date) -lt $limite) {",
+      "  if ([FsTeclas]::CtrlV()) { [Console]::Out.WriteLine('PEGADO'); [Console]::Out.Flush(); exit 0 }",
+      "  Start-Sleep -Milliseconds 20",
+      "}",
+      "exit 2"
+    ].join('\n');
+    const hijo = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+       '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    _feVigiaCtrlV = hijo;
+    let detectado = false;
+    hijo.stdout.on('data', function (d) {
+      if (detectado || String(d).indexOf('PEGADO') === -1) return;
+      detectado = true;
+      try { alDetectar(); } catch (e) { /* no crítico */ }
+    });
+    hijo.on('error', function (e) {
+      console.warn('[Facturación Electrónica] No se pudo vigilar Ctrl+V:', e.message);
+    });
+    hijo.on('exit', function () { if (_feVigiaCtrlV === hijo) _feVigiaCtrlV = null; });
+  } catch (e) {
+    console.warn('[Facturación Electrónica] No se pudo iniciar la detección de Ctrl+V:', e.message);
+  }
+}
+app.on('before-quit', _feDetenerVigiaCtrlV);
+
+// Tema del indicador: 'oscuro' (por defecto) o 'claro'.
+const _FE_HUD_TEMA = 'oscuro';
+let _feTimerCierreHud = null;
+
+function _feCerrarIndicadorCtrlV() {
+  const win = _feIndicadorCtrlV;
+  _feDetenerVigiaCtrlV();
+  if (_feTimerCierreHud) { clearTimeout(_feTimerCierreHud); _feTimerCierreHud = null; }
+  if (!win || win.isDestroyed()) return;
+  // Pequeño desvanecimiento y se cierra.
+  try { win.webContents.executeJavaScript("document.body.classList.add('out')").catch(function () {}); } catch (e) { /* noop */ }
+  setTimeout(function () { if (!win.isDestroyed()) win.close(); }, 220);
+}
+
+// Al detectar Ctrl + V: el indicador cambia a «Contenido pegado» (estado verde con
+// brillo) unos instantes y luego se desvanece y se cierra.
+function _feIndicadorPegado() {
+  const win = _feIndicadorCtrlV;
+  _feDetenerVigiaCtrlV();
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents.executeJavaScript(
+      "(function(){var h=document.getElementById('ctrlVHud');h.classList.add('pasted');" +
+      "var t=document.getElementById('hudText');t.textContent='Contenido pegado';t.style.color='#86EFAC';" +
+      "document.getElementById('hudShortcut').style.display='none';})()"
+    ).catch(function () {});
+  } catch (e) { /* noop */ }
+  if (_feTimerCierreHud) clearTimeout(_feTimerCierreHud);
+  _feTimerCierreHud = setTimeout(_feCerrarIndicadorCtrlV, 1800);
+}
+
+function _feMostrarIndicadorCtrlV() {
+  try {
+    const { screen } = require('electron');
+    if (_feIndicadorCtrlV && !_feIndicadorCtrlV.isDestroyed()) {
+      if (_feTimerCierreHud) { clearTimeout(_feTimerCierreHud); _feTimerCierreHud = null; }
+      try {
+        _feIndicadorCtrlV.webContents.executeJavaScript(
+          "(function(){document.body.classList.remove('out');var h=document.getElementById('ctrlVHud');h.classList.remove('pasted');" +
+          "var t=document.getElementById('hudText');t.textContent='Presionar';t.style.color='';" +
+          "document.getElementById('hudShortcut').style.display='inline-flex';})()"
+        ).catch(function () {});
+      } catch (e) { /* noop */ }
+      _feIndicadorCtrlV.showInactive();
+      _feIndicadorCtrlV.setAlwaysOnTop(true, 'screen-saver');
+      _feIniciarVigiaCtrlV(_feIndicadorPegado);
+      return;
+    }
+
+    const ancho = 380, alto = 100;
+    // En el monitor donde está el cursor (ahí suele abrirse WhatsApp), abajo al centro.
+    const pantalla = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const area = pantalla.workArea;
+    const x = Math.round(area.x + (area.width - ancho) / 2);
+    const y = area.y + area.height - alto - 6;
+
+    const win = new BrowserWindow({
+      width: ancho, height: alto, x: x, y: y,
+      frame: false, transparent: true, resizable: false, movable: true,
+      focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false,
+      hasShadow: false, fullscreenable: false, minimizable: false, maximizable: false,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+    });
+    _feIndicadorCtrlV = win;
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setMenuBarVisibility(false);
+
+    const claro = _FE_HUD_TEMA === 'claro';
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+:root{
+  --bg:${claro ? 'rgba(255,255,255,.97)' : 'rgba(26,29,36,.96)'};
+  --txt:${claro ? '#1f2937' : '#F4F4F5'};
+  --kbd-bg:${claro ? '#ecfdf5' : 'rgba(34,197,94,.10)'};
+  --kbd-bd:${claro ? '#bbf7d0' : 'rgba(34,197,94,.22)'};
+  --kbd-tx:${claro ? '#166534' : '#86EFAC'};
+  --plus:${claro ? '#9ca3af' : '#71717A'};
+  --sh:${claro ? '0 10px 26px -8px rgba(15,23,42,.28)' : '0 14px 32px -8px rgba(0,0,0,.85)'};
+  --pasted-bg:${claro ? '#dcfce7' : 'rgba(34,197,94,.16)'};
+}
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-select:none;font-family:'Inter','Segoe UI',-apple-system,sans-serif}
+body{display:flex;align-items:center;justify-content:center;transition:opacity .2s ease,transform .2s ease}
+body.out{opacity:0;transform:translateY(8px)}
+@keyframes hudEmeraldPulse{
+  0%,100%{border-color:rgba(34,197,94,.24);box-shadow:var(--sh),0 0 12px rgba(34,197,94,.06)}
+  50%{border-color:#22c55e;box-shadow:var(--sh),0 0 24px rgba(34,197,94,.36)}
+}
+.ctrl-v-hud{position:relative;display:inline-flex;align-items:center;gap:11px;padding:10px 20px;border-radius:9999px;
+  background:var(--bg);border:1.5px solid #22c55e;color:var(--txt);font-size:13.5px;font-weight:500;white-space:nowrap;
+  animation:hudEmeraldPulse 2.2s ease-in-out infinite;transition:all .25s ease;-webkit-app-region:drag}
+.ctrl-v-hud.pasted{animation:none;background:var(--pasted-bg);box-shadow:0 0 28px rgba(34,197,94,.45);transform:scale(1.03)}
+.hud-dot{width:8px;height:8px;border-radius:50%;background:#22c55e}
+.hud-flat{font-family:'JetBrains Mono',Consolas,monospace;font-size:11.5px;font-weight:500;padding:2px 8px;border-radius:6px;
+  background:var(--kbd-bg);border:1px solid var(--kbd-bd);color:var(--kbd-tx)}
+.hud-plus{color:var(--plus);font-size:12px}
+a.x{-webkit-app-region:no-drag;display:none;align-items:center;justify-content:center;width:18px;height:18px;margin-right:-8px;border-radius:50%;
+  color:var(--plus);text-decoration:none;font-size:16px;line-height:1}
+.ctrl-v-hud:hover a.x{display:flex}
+a.x:hover{color:var(--txt)}
+</style></head><body>
+<div id="ctrlVHud" class="ctrl-v-hud">
+  <span class="hud-dot"></span>
+  <span id="hudText">Presionar</span>
+  <span id="hudShortcut" style="display:inline-flex;align-items:center;gap:6px;"><span class="hud-flat">Ctrl</span><span class="hud-plus">+</span><span class="hud-flat">V</span></span>
+  <a class="x" href="fs-cerrar://indicador" title="Cerrar">&times;</a>
+</div>
+</body></html>`;
+
+    // La «×» es un enlace especial: se intercepta aquí y cierra la ventana.
+    win.webContents.on('will-navigate', function (e, url) {
+      e.preventDefault();
+      if (String(url).indexOf('fs-cerrar:') === 0) _feCerrarIndicadorCtrlV();
+    });
+    win.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
+    win.on('closed', function () {
+      if (_feIndicadorCtrlV === win) { _feIndicadorCtrlV = null; _feDetenerVigiaCtrlV(); }
+    });
+    win.once('ready-to-show', function () {
+      if (!win.isDestroyed()) { win.showInactive(); win.setAlwaysOnTop(true, 'screen-saver'); }
+    });
+    win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+
+    // Al presionar Ctrl + V, el aviso pasa a «Contenido pegado» y se cierra solo.
+    _feIniciarVigiaCtrlV(_feIndicadorPegado);
+  } catch (e) {
+    console.warn('[Facturación Electrónica] No se pudo mostrar el indicador Ctrl+V:', e.message);
+  }
+}
+
+// CAMBIO — además de abrir WhatsApp Web (enlace oficial, mensaje escrito sin
+// enviar), ahora deja el JSON y el PDF copiados en el portapapeles: en el chat
+// basta Ctrl+V para adjuntar ambos. Solo si no se pudo copiar, se muestra la
+// carpeta con los documentos (comportamiento anterior). Con soloCopiar:true
+// solo se vuelven a copiar los archivos (sin abrir WhatsApp).
+ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos, soloCopiar } = {}) => {
+  try {
+    const digitos = String(telefono || '').replace(/\D/g, '');
+    if (!/^\d{10,15}$/.test(digitos)) return { error: 'El número telefónico no es válido.' };
+
+    let texto = String(mensaje == null ? '' : mensaje);
+    if (texto.length > 1500) texto = texto.slice(0, 1500);
+
+    const pedidas = Array.isArray(archivos) ? archivos.filter(function (p) { return typeof p === 'string' && p; }) : [];
+    const rutas = pedidas.filter(function (p) { return /\.(json|pdf)$/i.test(p) && fs.existsSync(p); });
+    const noExisten = pedidas.filter(function (p) { return rutas.indexOf(p) === -1; });
+
+    let copia = { ok: false, detalle: 'No se encontraron los archivos en disco: ' + (noExisten.join(' | ') || '(sin rutas)') };
+    if (rutas.length > 0) {
+      copia = await _feCopiarArchivosAlPortapapeles(rutas);
+      if (copia.ok && noExisten.length) copia = { ok: false, detalle: 'Faltan archivos en disco: ' + noExisten.join(' | ') };
+    }
+    const copiados = copia.ok;
+
+    if (soloCopiar) {
+      return copiados ? { ok: true, copiados: true } : { error: 'No se pudieron copiar los documentos al portapapeles.', detalle: copia.detalle };
+    }
+
+    const url = 'https://web.whatsapp.com/send?phone=' + digitos + '&text=' + encodeURIComponent(texto);
+    await shell.openExternal(url);
+    // Aviso flotante sobre la pantalla de WhatsApp (permanece hasta que se cierre con la ×).
+    if (copiados) _feMostrarIndicadorCtrlV();
+
+    if (!copiados) {
+      // Respaldo: mostrar los documentos en su carpeta (solo lectura), todos seleccionados.
+      try {
+        const porCarpeta = new Map();
+        for (const p of rutas) {
+          const carpeta = path.dirname(p);
+          if (!porCarpeta.has(carpeta)) porCarpeta.set(carpeta, []);
+          porCarpeta.get(carpeta).push(p);
+        }
+        setTimeout(function () {
+          porCarpeta.forEach(function (grupo) { _feMostrarArchivosEnCarpeta(grupo); });
+        }, 700);
+      } catch (e) { /* mostrar la carpeta no es crítico */ }
+    }
+
+    return { ok: true, copiados: copiados, detalleCopia: copia.detalle };
   } catch (e) {
     return { error: e.message };
   }
@@ -1279,7 +1673,10 @@ ipcMain.handle('fe-set-context', async (event, { empresaId, empresaNombre } = {}
     // renderer si algo falla (ver try/catch dentro de _feMigrarSueltos).
     // CAMBIO — ya no hay mes de trabajo seleccionado: esta migración de
     // archivos antiguos sigue aplicándose sobre la carpeta del mes actual.
-    const _feFacturacionDirActual = _feGetFacturacionDir(_feMesLabelPorDefecto(), empresaNombreFinal);
+    // CORRECCIÓN — entrar a Facturación Electrónica ya NO crea la carpeta del mes
+    // actual: las migraciones solo se aplican si esa carpeta ya existe.
+    const _feFacturacionDirActual = _feFacturacionDirSinCrear(_feMesLabelPorDefecto(), empresaNombreFinal);
+    if (!fs.existsSync(_feFacturacionDirActual)) return { ok: true };
     _feMigrarSueltos(_feFacturacionDirActual);
     // AGREGADO — además, se migran las carpetas de fecha viejas (de antes
     // de agregar la carpeta de tipo de documento) a la estructura nueva.
