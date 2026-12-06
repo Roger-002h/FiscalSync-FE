@@ -228,7 +228,8 @@
     // AGREGADO NUEVO: INDICADOR FLOTANTE DEL PROCESO DE ACTUALIZACIÓN
     // Con las actualizaciones automáticas el modal de "Actualizaciones" no
     // está abierto, así que el usuario no veía qué pasaba. Este indicador
-    // (esquina inferior derecha) muestra: versión encontrada → descarga con
+    // (esquina superior derecha, DENTRO de #notifCenter, igual que las
+    // notificaciones: se apila con ellas y nunca se superpone) muestra: versión encontrada → descarga con
     // porcentaje → instalación/reinicio → error si falla.
     // - Se alimenta de los mismos eventos 'update-status' de main.js
     //   (segundo listener; el de arriba no se modificó).
@@ -251,7 +252,10 @@
         el.id = 'updateIndicator';
         el.setAttribute('role', 'status');
         el.setAttribute('aria-live', 'polite');
-        el.style.cssText = 'position:fixed;right:20px;bottom:20px;width:320px;max-width:calc(100vw - 40px);z-index:99990;display:none;gap:12px;align-items:flex-start;padding:14px 16px;background:var(--rp-surface);border:1px solid var(--rp-border-strong);border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.45);opacity:0;transform:translateY(8px);transition:opacity .2s ease, transform .2s ease;font-family:\'Inter\',sans-serif;';
+        // Vive dentro de #notifCenter (columna flex con gap, arriba a la derecha):
+        // así comparte posición y ancho con las notificaciones y se apila con ellas.
+        // pointer-events:none para no activar la pausa por hover de las notificaciones.
+        el.style.cssText = 'position:relative;box-sizing:border-box;width:100%;flex-shrink:0;pointer-events:none;display:none;gap:12px;align-items:flex-start;padding:14px 16px;background:var(--rp-surface);border:1px solid var(--rp-border-strong);border-radius:12px;box-shadow:0 12px 28px -10px rgba(0,0,0,0.5);opacity:0;transform:translateY(-8px);transition:opacity .2s ease, transform .2s ease;font-family:\'Inter\',sans-serif;';
 
         var icon = document.createElement('div');
         icon.id = 'updateIndicatorIcon';
@@ -281,7 +285,19 @@
         body.appendChild(track);
         el.appendChild(icon);
         el.appendChild(body);
-        document.body.appendChild(el);
+        var centro = document.getElementById('notifCenter');
+        if (centro) {
+            centro.insertBefore(el, centro.firstChild); // siempre arriba de las notificaciones
+        } else {
+            // Respaldo si no existe #notifCenter: esquina superior derecha fija.
+            el.style.position = 'fixed';
+            el.style.top = '20px';
+            el.style.right = '16px';
+            el.style.width = '360px';
+            el.style.maxWidth = 'calc(100vw - 24px)';
+            el.style.zIndex = '999999';
+            document.body.appendChild(el);
+        }
         _updIndEl = el;
         return el;
     }
@@ -304,6 +320,8 @@
             document.getElementById('updateIndicatorBar').style.width = Math.max(0, Math.min(100, pct)) + '%';
         }
         if (!_updIndVisible) {
+            // Reusa el cálculo de posición de las notificaciones (debajo de la barra superior).
+            if (typeof _notifUpdatePosition === 'function') _notifUpdatePosition();
             el.style.display = 'flex';
             requestAnimationFrame(function() {
                 requestAnimationFrame(function() { el.style.opacity = '1'; el.style.transform = 'translateY(0)'; });
@@ -318,7 +336,7 @@
         _updIndVisible = false;
         var el = _updIndEl;
         el.style.opacity = '0';
-        el.style.transform = 'translateY(8px)';
+        el.style.transform = 'translateY(-8px)';
         setTimeout(function() { if (!_updIndVisible) el.style.display = 'none'; }, 220);
     }
 
