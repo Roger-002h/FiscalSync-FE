@@ -1,11 +1,12 @@
 {
   "name": "fiscalsync-fe",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "FiscalSync FE — Facturación Electrónica, correo y actualizaciones",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build": "electron-builder"
+    "build": "electron-builder",
+    "release": "node scripts/crear-release.js && electron-builder --publish always"
   },
   "build": {
     "appId": "com.fiscalsync.fe",

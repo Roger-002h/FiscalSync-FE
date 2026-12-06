@@ -222,3 +222,130 @@
     }
 
     setTimeout(mostrarNovedadesPendientes, 1500);
+
+
+    // ══════════════════════════════════════════════════════════════════
+    // AGREGADO NUEVO: INDICADOR FLOTANTE DEL PROCESO DE ACTUALIZACIÓN
+    // Con las actualizaciones automáticas el modal de "Actualizaciones" no
+    // está abierto, así que el usuario no veía qué pasaba. Este indicador
+    // (esquina inferior derecha) muestra: versión encontrada → descarga con
+    // porcentaje → instalación/reinicio → error si falla.
+    // - Se alimenta de los mismos eventos 'update-status' de main.js
+    //   (segundo listener; el de arriba no se modificó).
+    // - No aparece mientras el modal de Actualizaciones esté abierto (en
+    //   ese caso el propio modal ya muestra el progreso).
+    // - No aparece por "buscando" / "ya tienes la última versión", para no
+    //   molestar en cada inicio de la app.
+    // - Se crea desde JS: no requiere cambios en index.html.
+    // ══════════════════════════════════════════════════════════════════
+    var _updIndEl = null, _updIndVisible = false, _updIndVersion = '', _updIndHideTimer = null;
+
+    function _updIndModalAbierto() {
+        var m = document.getElementById('updateModal');
+        return !!(m && m.style.display === 'flex' && !m.classList.contains('hidden'));
+    }
+
+    function _updIndCrear() {
+        if (_updIndEl) return _updIndEl;
+        var el = document.createElement('div');
+        el.id = 'updateIndicator';
+        el.setAttribute('role', 'status');
+        el.setAttribute('aria-live', 'polite');
+        el.style.cssText = 'position:fixed;right:20px;bottom:20px;width:320px;max-width:calc(100vw - 40px);z-index:99990;display:none;gap:12px;align-items:flex-start;padding:14px 16px;background:var(--rp-surface);border:1px solid var(--rp-border-strong);border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.45);opacity:0;transform:translateY(8px);transition:opacity .2s ease, transform .2s ease;font-family:\'Inter\',sans-serif;';
+
+        var icon = document.createElement('div');
+        icon.id = 'updateIndicatorIcon';
+        icon.style.cssText = 'width:32px;height:32px;border-radius:9px;background:var(--rp-border);display:flex;align-items:center;justify-content:center;flex-shrink:0;';
+
+        var body = document.createElement('div');
+        body.style.cssText = 'flex:1;min-width:0;';
+
+        var title = document.createElement('p');
+        title.id = 'updateIndicatorTitle';
+        title.style.cssText = 'font-size:12.5px;font-weight:600;color:var(--rp-text-heading);margin:0 0 3px;';
+
+        var detail = document.createElement('p');
+        detail.id = 'updateIndicatorDetail';
+        detail.style.cssText = 'font-size:11.5px;color:var(--rp-text-secondary);line-height:1.4;margin:0;';
+
+        var track = document.createElement('div');
+        track.id = 'updateIndicatorTrack';
+        track.style.cssText = 'height:4px;background:var(--rp-inset);border-radius:999px;margin-top:10px;overflow:hidden;';
+        var fill = document.createElement('div');
+        fill.id = 'updateIndicatorBar';
+        fill.style.cssText = 'height:100%;width:0%;background:var(--rp-accent);border-radius:999px;transition:width .25s ease;';
+        track.appendChild(fill);
+
+        body.appendChild(title);
+        body.appendChild(detail);
+        body.appendChild(track);
+        el.appendChild(icon);
+        el.appendChild(body);
+        document.body.appendChild(el);
+        _updIndEl = el;
+        return el;
+    }
+
+    var _UPD_IND_ICONO_TRABAJO = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.5" style="animation:updateSpin 1s linear infinite;"><path stroke-linecap="round" d="M12 3a9 9 0 019 9"/><circle cx="12" cy="12" r="9" stroke-opacity="0.25"/></svg>';
+    var _UPD_IND_ICONO_ERROR   = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M12 8v5M12 16.5v.01"/></svg>';
+
+    // pct: número 0-100, o null para ocultar la barra. tipo: 'work' | 'error'
+    function _updIndMostrar(titulo, detalle, pct, tipo) {
+        var el = _updIndCrear();
+        if (_updIndHideTimer) { clearTimeout(_updIndHideTimer); _updIndHideTimer = null; }
+        document.getElementById('updateIndicatorIcon').innerHTML = (tipo === 'error') ? _UPD_IND_ICONO_ERROR : _UPD_IND_ICONO_TRABAJO;
+        document.getElementById('updateIndicatorTitle').textContent = titulo;
+        document.getElementById('updateIndicatorDetail').textContent = detalle;
+        var track = document.getElementById('updateIndicatorTrack');
+        if (pct === null || pct === undefined) {
+            track.style.display = 'none';
+        } else {
+            track.style.display = 'block';
+            document.getElementById('updateIndicatorBar').style.width = Math.max(0, Math.min(100, pct)) + '%';
+        }
+        if (!_updIndVisible) {
+            el.style.display = 'flex';
+            requestAnimationFrame(function() {
+                requestAnimationFrame(function() { el.style.opacity = '1'; el.style.transform = 'translateY(0)'; });
+            });
+            _updIndVisible = true;
+        }
+    }
+
+    function _updIndOcultar() {
+        if (_updIndHideTimer) { clearTimeout(_updIndHideTimer); _updIndHideTimer = null; }
+        if (!_updIndEl || !_updIndVisible) return;
+        _updIndVisible = false;
+        var el = _updIndEl;
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(8px)';
+        setTimeout(function() { if (!_updIndVisible) el.style.display = 'none'; }, 220);
+    }
+
+    function _updIndActualizar(data) {
+        if (!data) return;
+        if (_updIndModalAbierto()) { _updIndOcultar(); return; }
+        var v = data.version || _updIndVersion;
+        if (data.version) _updIndVersion = data.version;
+        var sufijo = v ? ' (versión ' + v + ')' : '';
+
+        if (data.status === 'available') {
+            _updIndMostrar('Nueva actualización encontrada', 'Preparando la descarga' + sufijo + '…', 0, 'work');
+        } else if (data.status === 'downloading') {
+            var pct = data.percent || 0;
+            _updIndMostrar('Descargando actualización', pct + '%' + (v ? ' · versión ' + v : '') + ' — puedes seguir trabajando.', pct, 'work');
+        } else if (data.status === 'downloaded') {
+            _updIndMostrar('Instalando actualización', 'La aplicación se cerrará y se reiniciará sola en unos segundos. No la cierres manualmente.', 100, 'work');
+        } else if (data.status === 'error') {
+            // Solo avisa si el proceso ya estaba a la vista (descarga/instalación en curso).
+            // Un fallo al "buscar" (sin internet) no debe mostrar nada al abrir la app.
+            if (_updIndVisible) {
+                _updIndMostrar('No se pudo completar la actualización', 'Se volverá a intentar la próxima vez que abras la aplicación.', null, 'error');
+                _updIndHideTimer = setTimeout(_updIndOcultar, 8000);
+            }
+        }
+    }
+
+    if (window.fiscalAPI && window.fiscalAPI.onUpdateStatus) {
+        window.fiscalAPI.onUpdateStatus(_updIndActualizar);
+    }
