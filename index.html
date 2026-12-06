@@ -3812,6 +3812,21 @@
                 <button id="updateFooterBtn" onclick="openUpdateModal();" style="padding:9px 18px;background:var(--rp-accent);color:#fff;font-size:11.5px;font-weight:600;border:none;border-radius:9px;cursor:pointer;font-family:'Inter',sans-serif;white-space:nowrap;flex-shrink:0;transition:background 0.2s;" onmouseover="this.style.background='#2563eb'" onmouseout="this.style.background='var(--rp-accent)'">Abrir</button>
             </div>
 
+            <!-- AGREGADO NUEVO — Actualizaciones Automáticas: interruptor (slide)
+                 que activa la revisión/descarga/instalación sin intervención al
+                 abrir la app. Lógica: loadAutoUpdateUI / toggleAutoUpdate en
+                 Actualizaciones.js. Por defecto está desactivado. -->
+            <div style="display:flex;align-items:center;gap:14px;background:var(--rp-surface);border:1px solid var(--rp-border-strong);border-radius:14px;padding:18px 20px;">
+                <div style="width:38px;height:38px;border-radius:10px;background:var(--rp-border);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="#60a5fa"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                </div>
+                <div style="flex:1;">
+                    <p style="font-size:13px;font-weight:600;color:var(--rp-text-primary);margin-bottom:3px;">Actualizaciones Automáticas</p>
+                    <p style="font-size:11.5px;color:var(--rp-text-secondary);line-height:1.4;">Al abrir la app busca, descarga e instala las nuevas versiones sin intervención. Al terminar, muestra las novedades de la versión.</p>
+                </div>
+                <div id="adminAutoUpdateToggle" class="fe-admin-slide" role="switch" aria-checked="false" tabindex="0" onclick="toggleAutoUpdate()" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();toggleAutoUpdate();}" title="Activar/desactivar"><div class="fe-admin-slide-thumb"></div></div>
+            </div>
+
             <!-- Proyecto FiscalSync FE — se quitaron las tarjetas "Backup &
                  Restauración" (BackupRestore.js), "Reindexar Sistema"
                  (reindexacion.js) y "Consulta DTE" (ConsultaDTE.js): ninguno
@@ -4744,6 +4759,36 @@
 
 <style>
 @keyframes updateSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+</style>
+
+<!-- ═════════════════════════════════════════════════════════════════ -->
+<!-- AGREGADO NUEVO: MODAL "NOVEDADES DE LA VERSIÓN"                     -->
+<!-- Se muestra UNA sola vez, cuando la app abre ya en la versión nueva. -->
+<!-- Texto: notas del release de GitHub (saneadas). Lógica en            -->
+<!-- Actualizaciones.js (mostrarNovedadesPendientes).                    -->
+<!-- ═════════════════════════════════════════════════════════════════ -->
+<div id="whatsNewModal" class="fixed inset-0 z-[999999] hidden" style="background:rgba(0,0,0,0.88);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:16px;">
+    <div style="background:var(--rp-surface);border:1px solid var(--rp-border-strong);border-radius:22px;width:100%;max-width:520px;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 50px 100px rgba(0,0,0,0.7);overflow:hidden;">
+        <div style="padding:26px 28px 16px;">
+            <p style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--rp-accent);margin-bottom:6px;">Actualización completada</p>
+            <h2 id="whatsNewTitle" style="font-size:18px;font-weight:600;color:var(--rp-text-heading);letter-spacing:-0.01em;">Novedades de la versión</h2>
+        </div>
+        <div id="whatsNewBody" class="wn-body" style="padding:0 28px 8px;overflow-y:auto;flex:1;font-size:12.5px;line-height:1.55;color:var(--rp-text-primary);"></div>
+        <div style="padding:16px 28px 24px;">
+            <button onclick="closeWhatsNewModal()" style="width:100%;padding:11px;background:var(--rp-accent);color:#fff;font-size:12px;font-weight:600;border:none;border-radius:10px;cursor:pointer;font-family:'Inter',sans-serif;transition:background 0.2s;" onmouseover="this.style.background='#2563eb'" onmouseout="this.style.background='var(--rp-accent)'">Entendido</button>
+        </div>
+    </div>
+</div>
+<style>
+.wn-body h1, .wn-body h2, .wn-body h3, .wn-body h4 { font-size:13px; font-weight:700; color:var(--rp-text-heading); margin:14px 0 6px; }
+.wn-body p { margin:0 0 8px; }
+.wn-body ul, .wn-body ol { margin:0 0 10px 18px; padding:0; }
+.wn-body ul { list-style:disc; }
+.wn-body ol { list-style:decimal; }
+.wn-body li { margin-bottom:4px; }
+.wn-body code { background:var(--rp-inset); border:1px solid var(--rp-border-strong); border-radius:5px; padding:1px 5px; font-size:11.5px; }
+.wn-body strong, .wn-body b { color:var(--rp-text-heading); font-weight:600; }
+.wn-body hr { border:none; border-top:1px solid var(--rp-border-strong); margin:12px 0; }
 </style>
 
 <!-- ═══════════════════════════════════════════════════════════════════ -->

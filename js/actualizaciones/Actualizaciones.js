@@ -119,3 +119,106 @@
             window.fiscalAPI.installUpdate();
         });
     }
+
+
+    // ══════════════════════════════════════════════════════════════════
+    // AGREGADO NUEVO: ACTUALIZACIONES AUTOMÁTICAS + NOVEDADES DE VERSIÓN
+    // - El interruptor vive en Admin > Sistema (index.html). Su estado se
+    //   guarda en main.js (update-config.json) porque main necesita leerlo
+    //   al arrancar para disparar la revisión automática.
+    // - La búsqueda/descarga/instalación reutiliza el flujo existente de
+    //   main.js; aquí solo se maneja el interruptor y el modal de novedades.
+    // ══════════════════════════════════════════════════════════════════
+
+    function _autoUpdateSetSlide(on) {
+        var el = document.getElementById('adminAutoUpdateToggle');
+        if (!el) return;
+        el.classList.toggle('on', !!on);
+        el.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+
+    // Se llama desde switchAdminTab('sistema') en Admin.js
+    function loadAutoUpdateUI() {
+        _autoUpdateSetSlide(false);
+        if (!window.fiscalAPI || !window.fiscalAPI.getUpdateConfig) return;
+        window.fiscalAPI.getUpdateConfig().then(function(r) {
+            if (r && r.ok && r.config) _autoUpdateSetSlide(r.config.autoUpdate === true);
+        }).catch(function() {});
+    }
+
+    function toggleAutoUpdate() {
+        if (!window.fiscalAPI || !window.fiscalAPI.setAutoUpdate) return;
+        var el = document.getElementById('adminAutoUpdateToggle');
+        var nuevo = !(el && el.classList.contains('on'));
+        _autoUpdateSetSlide(nuevo); // respuesta inmediata
+        window.fiscalAPI.setAutoUpdate(nuevo).then(function(r) {
+            if (!r || !r.ok) {
+                _autoUpdateSetSlide(!nuevo); // no se pudo guardar: revertir
+                fsAlert('No se pudo guardar la preferencia de actualizaciones automáticas.');
+            }
+        }).catch(function() {
+            _autoUpdateSetSlide(!nuevo);
+            fsAlert('No se pudo guardar la preferencia de actualizaciones automáticas.');
+        });
+    }
+
+    // Convierte las notas del release (HTML de GitHub) en DOM seguro: solo
+    // etiquetas de texto básicas; sin scripts, imágenes, estilos ni enlaces
+    // (un enlace dentro de la ventana de Electron podría navegar fuera de la app).
+    function _novedadesSanitizar(html, destino) {
+        var permitidas = { P:1, BR:1, UL:1, OL:1, LI:1, STRONG:1, B:1, EM:1, I:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1, CODE:1, PRE:1, BLOCKQUOTE:1, HR:1 };
+        var descartar = { SCRIPT:1, STYLE:1, IFRAME:1, OBJECT:1, EMBED:1, LINK:1, META:1, IMG:1, SVG:1, VIDEO:1, AUDIO:1, FORM:1, INPUT:1, BUTTON:1, TEXTAREA:1, SELECT:1 };
+        var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+        function copiar(origen, padre) {
+            Array.prototype.forEach.call(origen.childNodes, function(n) {
+                if (n.nodeType === 3) { padre.appendChild(document.createTextNode(n.nodeValue)); return; }
+                if (n.nodeType !== 1) return;
+                var tag = n.tagName.toUpperCase();
+                if (descartar[tag]) return;
+                if (permitidas[tag]) {
+                    var nuevo = document.createElement(tag.toLowerCase());
+                    copiar(n, nuevo);
+                    padre.appendChild(nuevo);
+                } else {
+                    copiar(n, padre); // etiqueta no permitida (ej. <a>, <div>): se conserva solo su texto
+                }
+            });
+        }
+        copiar(doc.body, destino);
+    }
+
+    function closeWhatsNewModal() {
+        var modal = document.getElementById('whatsNewModal');
+        if (!modal) return;
+        modal.style.display = 'none';
+        modal.classList.add('hidden');
+    }
+
+    // Al abrir la app: si se acaba de instalar una actualización, muestra
+    // sus novedades UNA sola vez (se borra el pendiente al mostrarlas).
+    function mostrarNovedadesPendientes() {
+        if (!window.fiscalAPI || !window.fiscalAPI.getPendingWhatsNew) return;
+        window.fiscalAPI.getPendingWhatsNew().then(function(r) {
+            if (!r || !r.ok || !r.pending) return;
+            var modal = document.getElementById('whatsNewModal');
+            var body  = document.getElementById('whatsNewBody');
+            var title = document.getElementById('whatsNewTitle');
+            if (!modal || !body || !title) return;
+
+            title.textContent = 'FiscalSync FE se actualizó a la versión ' + r.pending.version;
+            body.textContent = '';
+            _novedadesSanitizar(r.pending.notes, body);
+            if (!body.textContent.trim()) {
+                var p = document.createElement('p');
+                p.textContent = 'Esta versión no incluye notas de cambios.';
+                body.appendChild(p);
+            }
+            modal.style.display = 'flex';
+            modal.classList.remove('hidden');
+
+            // Se borra al mostrarlo para que salga una sola vez aunque la app se cierre.
+            if (window.fiscalAPI.clearPendingWhatsNew) window.fiscalAPI.clearPendingWhatsNew().catch(function() {});
+        }).catch(function() {});
+    }
+
+    setTimeout(mostrarNovedadesPendientes, 1500);

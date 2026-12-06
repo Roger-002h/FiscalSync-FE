@@ -33,6 +33,17 @@ contextBridge.exposeInMainWorld('fiscalAPI', {
     installUpdate: () => ipcRenderer.invoke('install-update'),
     onUpdateStatus: (callback) => ipcRenderer.on('update-status', (event, data) => callback(data)),
 
+    // ── Actualizaciones automáticas + novedades de versión ─────────────
+    // getUpdateConfig  -> { ok, config: { autoUpdate } }
+    // setAutoUpdate(b) -> { ok, config }
+    // getPendingWhatsNew -> { ok, pending: { version, notes } | null }
+    //   (solo devuelve algo cuando la app ya corre en la versión nueva)
+    // clearPendingWhatsNew -> { ok }
+    getUpdateConfig: () => ipcRenderer.invoke('get-update-config'),
+    setAutoUpdate: (enabled) => ipcRenderer.invoke('set-auto-update', enabled),
+    getPendingWhatsNew: () => ipcRenderer.invoke('get-pending-whats-new'),
+    clearPendingWhatsNew: () => ipcRenderer.invoke('clear-pending-whats-new'),
+
     // ── Configuración de rutas de exportación ───────────────────────────
     getExportConfig: () => ipcRenderer.invoke('get-export-config'),
     setExportConfig: (cfg) => ipcRenderer.invoke('set-export-config', cfg),

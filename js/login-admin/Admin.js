@@ -507,6 +507,7 @@
             // y dejaba vacía la casilla del límite al abrir Sistema.
             if (typeof loadExportConfigUI === 'function') loadExportConfigUI(); // AGREGADO NUEVO (Cambio 03)
             loadEmpresasLimiteUI(); // AGREGADO NUEVO — Multiempresa
+            if (typeof loadAutoUpdateUI === 'function') loadAutoUpdateUI(); // AGREGADO NUEVO — Actualizaciones Automáticas (Actualizaciones.js)
         } else {
             usersStep.style.display = 'flex';
             btnU.style.background = 'var(--rp-border)'; btnU.style.color = 'var(--rp-text-primary)';

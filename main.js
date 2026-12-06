@@ -2624,8 +2624,10 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
-  // Ya NO se revisa automáticamente al iniciar — el usuario la busca manualmente
-  // desde el botón "Actualizaciones" en la interfaz.
+  // Por defecto NO se revisa al iniciar: el usuario la busca manualmente desde
+  // Admin > Sistema > Actualizaciones. SOLO si activó el interruptor
+  // "Actualizaciones Automáticas" se revisa sola al abrir la app.
+  _iniciarRevisionAutomaticaActualizaciones();
 
   // AGREGADO — al abrir la app, organiza solas (una sola vez) las carpetas
   // de Facturación Electrónica de TODAS las empresas/meses que ya existan
@@ -2685,6 +2687,9 @@ autoUpdater.on('download-progress', (progress) => {
 
 autoUpdater.on('update-downloaded', (info) => {
   sendUpdateStatus('downloaded', { version: info.version });
+  // Guarda las notas del release para mostrarlas UNA vez cuando la app abra ya
+  // en la versión nueva (ver get-pending-whats-new).
+  _guardarNovedadesPendientes(info);
   // Instalación silenciosa y automática: sin diálogo, sin preguntar nada.
   // isSilent=true (no muestra el instalador de Windows), isForceRunAfter=true (reabre la app sola)
   setTimeout(() => {
@@ -2694,4 +2699,145 @@ autoUpdater.on('update-downloaded', (info) => {
 
 autoUpdater.on('error', (err) => {
   sendUpdateStatus('error', { message: err.message });
+});
+
+
+// ══════════════════════════════════════════════════════════════════════
+// AGREGADO NUEVO — Actualizaciones automáticas + novedades de versión
+// Se guarda en un archivo aparte dentro de userData (update-config.json),
+// igual que export-config.json, porque main.js necesita leer el interruptor
+// al arrancar, antes de que cargue la interfaz.
+//   { autoUpdate: boolean,
+//     pendingWhatsNew: { version, notes } | null }
+// Reutiliza el flujo existente (checkForUpdates → descarga → quitAndInstall
+// silencioso): aquí solo se decide CUÁNDO se dispara la revisión.
+// ══════════════════════════════════════════════════════════════════════
+function getUpdateConfigPath() {
+  return path.join(app.getPath('userData'), 'update-config.json');
+}
+
+function readUpdateConfig() {
+  try {
+    const p = getUpdateConfigPath();
+    if (!fs.existsSync(p)) return { autoUpdate: false, pendingWhatsNew: null };
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return {
+      autoUpdate: parsed.autoUpdate === true,
+      pendingWhatsNew: (parsed.pendingWhatsNew && parsed.pendingWhatsNew.version) ? parsed.pendingWhatsNew : null
+    };
+  } catch (e) {
+    return { autoUpdate: false, pendingWhatsNew: null };
+  }
+}
+
+function writeUpdateConfig(cfg) {
+  fs.writeFileSync(getUpdateConfigPath(), JSON.stringify(cfg, null, 2), 'utf8');
+}
+
+// info.releaseNotes (GitHub) puede ser un string (HTML) o un arreglo
+// [{ version, note }]. Se normaliza siempre a un solo string.
+function _normalizarNotasRelease(releaseNotes) {
+  if (!releaseNotes) return '';
+  if (typeof releaseNotes === 'string') return releaseNotes;
+  if (Array.isArray(releaseNotes)) {
+    return releaseNotes.map(function (r) {
+      if (!r) return '';
+      const titulo = r.version ? '<h3>' + r.version + '</h3>' : '';
+      return titulo + (r.note || '');
+    }).join('\n');
+  }
+  return '';
+}
+
+function _guardarNovedadesPendientes(info) {
+  try {
+    if (!info || !info.version) return;
+    const cfg = readUpdateConfig();
+    cfg.pendingWhatsNew = {
+      version: info.version,
+      notes: _normalizarNotasRelease(info.releaseNotes)
+    };
+    writeUpdateConfig(cfg);
+  } catch (e) {
+    console.warn('[FiscalSync FE][actualizaciones] no se pudieron guardar las novedades:', e.message);
+  }
+}
+
+// Compara versiones tipo 1.2.3 (suficiente para este proyecto). Devuelve
+// 1 si a > b, -1 si a < b, 0 si son iguales.
+function _compararVersiones(a, b) {
+  const pa = String(a || '').split('-')[0].split('.').map(function (n) { return parseInt(n, 10) || 0; });
+  const pb = String(b || '').split('-')[0].split('.').map(function (n) { return parseInt(n, 10) || 0; });
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x > y) return 1;
+    if (x < y) return -1;
+  }
+  return 0;
+}
+
+// Revisión al iniciar: solo si el interruptor está activo, con la app
+// instalada (en desarrollo no hay releases) y unos segundos después de abrir
+// para no frenar el arranque. Cualquier error (sin internet, GitHub caído)
+// se ignora en silencio: se reintenta en el próximo inicio.
+function _iniciarRevisionAutomaticaActualizaciones() {
+  try {
+    if (!app.isPackaged) return;
+    if (!readUpdateConfig().autoUpdate) return;
+    setTimeout(function () {
+      autoUpdater.checkForUpdates().catch(function (e) {
+        console.warn('[FiscalSync FE][actualizaciones] revisión automática falló:', e && e.message);
+      });
+    }, 8000);
+  } catch (e) {
+    console.warn('[FiscalSync FE][actualizaciones] no se pudo iniciar la revisión automática:', e.message);
+  }
+}
+
+ipcMain.handle('get-update-config', async () => {
+  try {
+    return { ok: true, config: { autoUpdate: readUpdateConfig().autoUpdate } };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('set-auto-update', async (event, enabled) => {
+  try {
+    const cfg = readUpdateConfig();
+    cfg.autoUpdate = (enabled === true);
+    writeUpdateConfig(cfg);
+    return { ok: true, config: { autoUpdate: cfg.autoUpdate } };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+// Devuelve las novedades SOLO si la app ya está corriendo en esa versión
+// (es decir, la actualización terminó de instalarse). Si la versión actual
+// ya es mayor que la guardada, se descartan; si es menor (se descargó pero
+// aún no se instaló), se conservan para cuando se instale.
+ipcMain.handle('get-pending-whats-new', async () => {
+  try {
+    const cfg = readUpdateConfig();
+    const p = cfg.pendingWhatsNew;
+    if (!p) return { ok: true, pending: null };
+    const cmp = _compararVersiones(app.getVersion(), p.version);
+    if (cmp === 0) return { ok: true, pending: { version: p.version, notes: p.notes || '' } };
+    if (cmp > 0) { cfg.pendingWhatsNew = null; writeUpdateConfig(cfg); }
+    return { ok: true, pending: null };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('clear-pending-whats-new', async () => {
+  try {
+    const cfg = readUpdateConfig();
+    cfg.pendingWhatsNew = null;
+    writeUpdateConfig(cfg);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 });
