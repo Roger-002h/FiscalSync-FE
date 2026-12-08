@@ -57,6 +57,28 @@
         { codigo: '13', nombre: 'Sujetos pasivos excluidos' }
     ];
 
+    // AGREGADO — Catálogo "Tipo de Ingreso" por documento. Es el MISMO catálogo
+    // que ya usa el campo "Tipo de Ingreso — Ventas" al registrar/editar la
+    // empresa (#emp_tipo_ing en index.html, guardado como emp.tipoIng). Si se
+    // cambia ahí, debe cambiarse aquí también.
+    var TIPO_ING_CATALOGO = [
+        { codigo: '1',  nombre: 'Profesiones, Artes y Oficios' },
+        { codigo: '2',  nombre: 'Actividades de Servicios' },
+        { codigo: '3',  nombre: 'Actividades Comerciales' },
+        { codigo: '4',  nombre: 'Actividades Industriales' },
+        { codigo: '5',  nombre: 'Actividades Agropecuarias' },
+        { codigo: '6',  nombre: 'Utilidades y Dividendos' },
+        { codigo: '7',  nombre: 'Exportaciones de bienes' },
+        { codigo: '8',  nombre: 'Serv. Realizados en el Exterior y Utilizados en El Salvador' },
+        { codigo: '9',  nombre: 'Exportaciones de servicios' },
+        { codigo: '10', nombre: 'Otras Rentas Gravables' },
+        { codigo: '12', nombre: 'Ingresos sujetos de retención en F910' }
+    ];
+
+    // AGREGADO — Rutas de .json ya leídas del disco (por empresa), para no
+    // volver a leer en cada búsqueda los documentos que ya se registraron.
+    var FE_REPORTES_RUTAS_KEY = 'fe_reportes_rutas_v1';
+
     // Mapeo del <select> único "Tipo de reporte" (5 opciones exactas
     // pedidas por el usuario) hacia qué anexo(s) buscar y en qué formato
     // generar. "general-pdf" es el único que combina ambos anexos, y
@@ -138,27 +160,111 @@
         }).catch(function () {});
     }
 
+    // ══════════════════════════════════════════════════════════════════
+    // AGREGADO — Documentos agregados MANUALMENTE a las carpetas.
+    // Reportes trabaja con el registro de documentos (fe_reportes_docs_v1),
+    // que antes solo se llenaba cuando el programa descargaba un JSON. Esta
+    // función completa ese registro leyendo los .json que ya están en las
+    // carpetas de Facturación de la empresa, así los documentos puestos a mano
+    // se tratan igual que los descargados.
+    // Reutiliza (no duplica):
+    //   - electronAPI.listarDocumentosCorreoFE → lista los .json de la empresa
+    //     (solo lectura, ya existente en main.js/preload.js).
+    //   - fiscalAPI.readJson                   → lectura del JSON.
+    //   - _feRepRegistrarDocumento             → filtro por tipo y dedupe por
+    //     codigoGeneracion: un documento ya registrado no se duplica.
+    // No modifica ni mueve ningún archivo, y nunca falla hacia afuera (si algo
+    // sale mal, Reportes sigue con lo que ya tenía registrado).
+    // ══════════════════════════════════════════════════════════════════
+    var _feRepRutasCache = null;
+    var _feRepSincronizando = null; // promesa en curso (evita lecturas simultáneas)
+
+    function _feRepCargarRutas() {
+        if (_feRepRutasCache !== null) return _feRepRutasCache;
+        try {
+            var raw = fsStore.getItem(FE_REPORTES_RUTAS_KEY);
+            _feRepRutasCache = raw ? JSON.parse(raw) : {};
+        } catch (e) {
+            _feRepRutasCache = {};
+        }
+        if (!_feRepRutasCache || typeof _feRepRutasCache !== 'object' || Array.isArray(_feRepRutasCache)) _feRepRutasCache = {};
+        return _feRepRutasCache;
+    }
+
+    function _feRepGuardarRutas() {
+        fsStore.setItem(FE_REPORTES_RUTAS_KEY, JSON.stringify(_feRepRutasCache || {}));
+        fsStore.flushNow();
+    }
+
+    function _feRepSincronizarDesdeDisco(emp) {
+        if (_feRepSincronizando) return _feRepSincronizando;
+        if (!emp || !emp.id || !emp.razon) return Promise.resolve(0);
+        if (!(window.electronAPI && window.electronAPI.listarDocumentosCorreoFE && window.fiscalAPI && window.fiscalAPI.readJson)) {
+            return Promise.resolve(0);
+        }
+
+        var rutas = _feRepCargarRutas();
+        var prefijo = emp.id + '|';
+        var agregados = 0;
+        var marcados = 0;
+
+        _feRepSincronizando = window.electronAPI.listarDocumentosCorreoFE({ empresaNombre: emp.razon }).then(function (res) {
+            if (!res || !res.ok || !Array.isArray(res.documentos)) return 0;
+            var pendientes = res.documentos.filter(function (d) {
+                return d && d.jsonPath && !rutas[prefijo + d.jsonPath];
+            });
+            // Se leen de uno en uno para no saturar la comunicación con Electron.
+            return pendientes.reduce(function (cadena, d) {
+                return cadena.then(function () {
+                    var partes = _feRepSplitPath(d.jsonPath);
+                    return window.fiscalAPI.readJson(partes.folder, partes.file).then(function (json) {
+                        if (!json || json.error) return; // no se marca: se reintenta la próxima vez
+                        if (typeof json === 'string') { try { json = JSON.parse(json); } catch (e) { return; } }
+                        if (_feRepRegistrarDocumento(json, emp.id, true)) agregados++;
+                        rutas[prefijo + d.jsonPath] = 1;
+                        marcados++;
+                    }).catch(function () {});
+                });
+            }, Promise.resolve());
+        }).then(function () {
+            if (agregados > 0) _feRepGuardarDocs();
+            if (marcados > 0) _feRepGuardarRutas();
+            return agregados;
+        }).catch(function () {
+            return 0;
+        }).then(function (n) {
+            _feRepSincronizando = null;
+            return n;
+        });
+        return _feRepSincronizando;
+    }
+
     // Convierte el JSON crudo de Hacienda en un registro interno normalizado
     // y lo agrega al store (si el tipo de documento nos interesa y aún no
     // estaba capturado — dedupe por codigoGeneracion).
-    function _feRepRegistrarDocumento(json) {
-        if (!json || !json.identificacion) return;
+    // CAMBIO — empresaIdForzado (opcional): empresa a la que se atribuye el
+    // documento cuando viene del disco y no de una descarga en vivo.
+    // noGuardar (opcional): el que llama guarda una sola vez al final.
+    // Devuelve true si el documento se agregó al registro.
+    function _feRepRegistrarDocumento(json, empresaIdForzado, noGuardar) {
+        if (!json || !json.identificacion) return false;
         var tipoDoc = String(gv(json, 'identificacion.tipoDte', 'identificacion.tipoDTE') || '').trim();
-        if (TIPOS_ANEXO1.indexOf(tipoDoc) === -1 && TIPOS_ANEXO2.indexOf(tipoDoc) === -1) return;
+        if (TIPOS_ANEXO1.indexOf(tipoDoc) === -1 && TIPOS_ANEXO2.indexOf(tipoDoc) === -1) return false;
 
         var rec = _feRepExtraerDatosDte(json, tipoDoc);
-        if (!rec.codigoGeneracion) return;
+        if (!rec.codigoGeneracion) return false;
 
         // AGREGADO NUEVO — Multiempresa: el documento se etiqueta con la
         // empresa activa (solo existe un <webview> vivo a la vez).
-        rec.empresaId = (typeof _facturacionElecActiva !== 'undefined' && _facturacionElecActiva.empresaId) || '';
+        rec.empresaId = empresaIdForzado || (typeof _facturacionElecActiva !== 'undefined' && _facturacionElecActiva.empresaId) || '';
 
         var docs = _feRepCargarDocs();
         var yaExiste = docs.some(function (d) { return d.codigoGeneracion === rec.codigoGeneracion; });
-        if (yaExiste) return;
+        if (yaExiste) return false;
 
         docs.push(rec);
-        _feRepGuardarDocs();
+        if (!noGuardar) _feRepGuardarDocs();
+        return true;
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -355,7 +461,20 @@
         }).sort(function (a, b) { return a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0; });
     }
 
+    // CAMBIO — antes de buscar se completa el registro con los documentos que
+    // estén en las carpetas pero no se hayan descargado desde el programa.
     function _feReportesBuscar() {
+        var ini0 = document.getElementById('feRepFechaInicio').value;
+        var fin0 = document.getElementById('feRepFechaFin').value;
+        if (!ini0 || !fin0) { fsAlert('Selecciona la fecha de inicio y la fecha final.'); return; }
+        var resumen0 = document.getElementById('feRepResumen');
+        if (resumen0) resumen0.innerText = 'Buscando documentos…';
+        _feRepSincronizarDesdeDisco(_feRepEmpresaActiva()).then(function () {
+            _feReportesBuscarAhora();
+        });
+    }
+
+    function _feReportesBuscarAhora() {
         var ini = document.getElementById('feRepFechaInicio').value;
         var fin = document.getElementById('feRepFechaFin').value;
         if (!ini || !fin) { fsAlert('Selecciona la fecha de inicio y la fecha final.'); return; }
@@ -380,7 +499,12 @@
         }
 
         resumen.innerText = _feRepResultados.length + ' documento(s) encontrado(s).';
+        var tipoIngEmpresa = String(_feRepEmpresaActiva().tipoIng || '1');
         tbody.innerHTML = _feRepResultados.map(function (r, i) {
+            var tipoIngSel = String(r.tipoIng || tipoIngEmpresa);
+            var opcionesIng = TIPO_ING_CATALOGO.map(function (o) {
+                return '<option value="' + o.codigo + '"' + (o.codigo === tipoIngSel ? ' selected' : '') + '>' + o.codigo + ' — ' + o.nombre + '</option>';
+            }).join('');
             var opciones = TIPO_OP_CATALOGO.map(function (o) {
                 return '<option value="' + o.codigo + '"' + (o.codigo === r.tipoOp ? ' selected' : '') + '>' + o.codigo + ' — ' + o.nombre + '</option>';
             }).join('');
@@ -389,6 +513,7 @@
                 '<td>' + escHtml(r.nombre || '(Consumidor Final)') + '</td>' +
                 '<td>' + fMoney(r.total) + '</td>' +
                 '<td><select onchange="_feReportesResultados()[' + i + '].tipoOp=this.value;">' + opciones + '</select></td>' +
+                '<td><select onchange="_feReportesResultados()[' + i + '].tipoIng=this.value;">' + opcionesIng + '</select></td>' +
                 '</tr>';
         }).join('');
         wrap.style.display = 'block';
@@ -466,7 +591,7 @@
             _feRepFormatMonto(r.total),
             '', // columna Q — debe ir en blanco (confirmado con el usuario)
             r.tipoOp,
-            tipoIng,
+            r.tipoIng || tipoIng, // CAMBIO — Tipo de Ingreso del documento; si no se eligió, el de la empresa
             '1' // número de Anexo (fijo)
         ].join(';');
     }
@@ -497,7 +622,7 @@
             '0.00', // terceros
             _feRepFormatMonto(r.total),
             r.tipoOp,
-            tipoIng,
+            r.tipoIng || tipoIng, // CAMBIO — Tipo de Ingreso del documento; si no se eligió, el de la empresa
             '2' // número de Anexo (fijo)
         ].join(';');
     }
@@ -1017,8 +1142,10 @@
         return String(ruta || '').replace(/\\/g, '/').split('/').pop();
     }
 
+    var _feEnvDocSincronizando = false; // AGREGADO — evita abrir dos veces el flujo mientras se leen las carpetas
+
     function _feEnviarDocumentacion() {
-        if (_feEnvDocOcupado || _feEnvDocEnviando) return;
+        if (_feEnvDocOcupado || _feEnvDocEnviando || _feEnvDocSincronizando) return;
         // CAMBIO — el envío puede ser por correo (sendEmail) o por WhatsApp (abrirWhatsAppFE).
         if (!(window.fiscalAPI && window.fiscalAPI.guardarReporteCsv && window.fiscalAPI.guardarReportePdf &&
               window.fiscalAPI.buscarVentasZip &&
@@ -1042,17 +1169,25 @@
             return;
         }
 
-        var anexo1Docs = _feRepDocsDelPeriodo(emp.id, ini, fin, TIPOS_ANEXO1);
-        var anexo2Docs = _feRepDocsDelPeriodo(emp.id, ini, fin, TIPOS_ANEXO2);
+        // CAMBIO — antes de armar la lista se completa el registro con los
+        // documentos que estén en las carpetas pero no se hayan descargado
+        // desde el programa (agregados manualmente).
+        _feEnvDocSincronizando = true;
+        _feRepSincronizarDesdeDisco(emp).then(function () {
+            _feEnvDocSincronizando = false;
 
-        // AGREGADO NUEVO — Agregado 01: antes de generar nada se permite configurar
-        // "Tipo Op." de los documentos del período (solo de los tipos que existen).
-        // Si el usuario cancela, no se genera ni se envía nada.
-        _feEnvDocConfigurarTipoOp(anexo1Docs, anexo2Docs, function () {
-            _feEnvDocBloquear(true);
-            // Mismo aviso Bienes/Servicios que ya existe (solo aparece si hay exportaciones).
-            _feReportesResolverExportacion(anexo2Docs, function () {
-                _feEnvDocGenerar(emp, ini, fin, anexo1Docs, anexo2Docs, correoOk, waOk);
+            var anexo1Docs = _feRepDocsDelPeriodo(emp.id, ini, fin, TIPOS_ANEXO1);
+            var anexo2Docs = _feRepDocsDelPeriodo(emp.id, ini, fin, TIPOS_ANEXO2);
+
+            // AGREGADO NUEVO — Agregado 01: antes de generar nada se permite configurar
+            // "Tipo Op." y "Tipo de Ingreso" de los documentos del período (solo de los
+            // tipos que existen). Si el usuario cancela, no se genera ni se envía nada.
+            _feEnvDocConfigurarTipoOp(anexo1Docs, anexo2Docs, function () {
+                _feEnvDocBloquear(true);
+                // Mismo aviso Bienes/Servicios que ya existe (solo aparece si hay exportaciones).
+                _feReportesResolverExportacion(anexo2Docs, function () {
+                    _feEnvDocGenerar(emp, ini, fin, anexo1Docs, anexo2Docs, correoOk, waOk);
+                });
             });
         });
     }
@@ -1079,7 +1214,7 @@
         var wrap = document.createElement('div');
         wrap.className = 'fe-envdoc-tipoop-wrap';
         var tabla = document.createElement('table');
-        tabla.innerHTML = '<thead><tr><th>Fecha Doc.</th><th>Cliente</th><th>Total</th><th>Tipo Op.</th></tr></thead>';
+        tabla.innerHTML = '<thead><tr><th>Fecha Doc.</th><th>Cliente</th><th>Total</th><th>Tipo Op.</th><th>Tipo de Ingreso</th></tr></thead>';
         var tbody = document.createElement('tbody');
 
         docs.forEach(function (r) {
@@ -1104,6 +1239,22 @@
             // Mismo desplegable propio que usa el panel de Reportes (el <select> se
             // conserva oculto y sincronizado, por lo que el listener de arriba sigue válido).
             _feRepMejorarSelect(sel);
+
+            // AGREGADO — Tipo de Ingreso por documento (independiente de Tipo Op.).
+            var tdIng = document.createElement('td');
+            var selIng = document.createElement('select');
+            var ingSel = String(r.tipoIng || _feRepEmpresaActiva().tipoIng || '1');
+            TIPO_ING_CATALOGO.forEach(function (o) {
+                var optI = document.createElement('option');
+                optI.value = o.codigo;
+                optI.textContent = o.codigo + ' — ' + o.nombre;
+                if (o.codigo === ingSel) optI.selected = true;
+                selIng.appendChild(optI);
+            });
+            selIng.addEventListener('change', function () { r.tipoIng = selIng.value; });
+            tdIng.appendChild(selIng);
+            tr.appendChild(tdIng);
+            _feRepMejorarSelect(selIng);
             tbody.appendChild(tr);
         });
 
@@ -1264,6 +1415,58 @@
     //     Ctrl+V y envía él mismo.
     // ══════════════════════════════════════════════════════════════════
     var _feEnvDocCanal = 'correo'; // 'correo' | 'whatsapp'
+
+    // ══════════════════════════════════════════════════════════════════
+    // AGREGADO — Formato automático del teléfono con el guion.
+    // Con código de país 503 (El Salvador) el número se muestra como
+    // "7559-0846" mientras se escribe, se pega o se precarga. Con otro código
+    // de país el texto se deja tal como se escribe (otros países no tienen un
+    // largo fijo). Solo cambia lo que se VE: _feEnvDocWaNormalizar sigue
+    // quitando todo lo que no sea dígito, así que el guion nunca afecta el
+    // número que se guarda ni el que se envía a WhatsApp.
+    // ══════════════════════════════════════════════════════════════════
+    function _feTelefonoFormatear(codigo, valor) {
+        var cod = String(codigo == null ? '' : codigo).replace(/\D/g, '').replace(/^0+/, '');
+        if (cod !== '503') return String(valor == null ? '' : valor);
+        var dig = String(valor == null ? '' : valor).replace(/\D/g, '');
+        // Si se pegó el número completo con el código ("503 7559 0846"), no se duplica.
+        if (dig.length > 8 && dig.indexOf('503') === 0) dig = dig.slice(3);
+        dig = dig.slice(0, 8);
+        return dig.length > 4 ? dig.slice(0, 4) + '-' + dig.slice(4) : dig;
+    }
+
+    // Enlaza un campo de número (y, opcionalmente, su campo de código) para que
+    // el guion se ponga solo. Conserva la posición del cursor al editar a la
+    // mitad del número. Se puede llamar varias veces: solo se enlaza una vez.
+    function _feTelefonoEnlazarFormato(inNum, inCod) {
+        if (!inNum || inNum._feTelFormato) return;
+        inNum._feTelFormato = true;
+        var codigoActual = function () { return inCod ? inCod.value : '503'; };
+
+        inNum.addEventListener('input', function () {
+            var antes = inNum.value;
+            var pos = inNum.selectionStart == null ? antes.length : inNum.selectionStart;
+            var digitosAntesDelCursor = antes.slice(0, pos).replace(/\D/g, '').length;
+            var nuevo = _feTelefonoFormatear(codigoActual(), antes);
+            if (nuevo === antes) return;
+            inNum.value = nuevo;
+            // Cursor: justo después del mismo número de dígitos que tenía antes.
+            var cuenta = 0, nuevaPos = nuevo.length;
+            for (var i = 0; i < nuevo.length && cuenta < digitosAntesDelCursor; i++) {
+                if (/\d/.test(nuevo.charAt(i))) cuenta++;
+                nuevaPos = i + 1;
+            }
+            if (digitosAntesDelCursor === 0) nuevaPos = 0;
+            try { inNum.setSelectionRange(nuevaPos, nuevaPos); } catch (e) {}
+        });
+
+        // Si cambia el código de país, se reaplica (o se deja tal cual si ya no es 503).
+        if (inCod) {
+            inCod.addEventListener('input', function () {
+                inNum.value = _feTelefonoFormatear(inCod.value, inNum.value);
+            });
+        }
+    }
 
     function _feEnvDocWaGuardado(emp) {
         var def = { codigo: '503', numero: '' };
@@ -1436,7 +1639,8 @@
         var inNum = document.getElementById('feEnvDocWaNumero');
         if (inCod && inNum) {
             inCod.value = wa.codigo;
-            inNum.value = wa.numero;
+            inNum.value = _feTelefonoFormatear(wa.codigo, wa.numero); // CAMBIO — se muestra con el guion (7559-0846)
+            _feTelefonoEnlazarFormato(inNum, inCod);
             _feEnvDocWaError('', '');
             if (!inNum._feEnvDocEnter) {
                 inNum._feEnvDocEnter = true;
@@ -1965,6 +2169,8 @@
     window._feReportesToggleDropdown = _feReportesToggleDropdown;
     window._feReportesCerrarDropdown = _feReportesCerrarDropdown;
     window._feReportesElegirTipo = _feReportesElegirTipo;
+    window._feTelefonoFormatear = _feTelefonoFormatear;         // AGREGADO — reutilizable por otros módulos (ej. "Documento listo para enviar")
+    window._feTelefonoEnlazarFormato = _feTelefonoEnlazarFormato;
     window._feReportesBuscar = _feReportesBuscar;
     window._feReportesGenerar = _feReportesGenerar;
     window._feReportesResultados = _feReportesResultados;

@@ -748,6 +748,38 @@
         return !!cg && a.indexOf(cg) > -1 && b.indexOf(cg) > -1;
     }
 
+    // AGREGADO — El teléfono del destinatario ahora son dos campos (código de
+    // país + número, mismo diseño que "Enviar Documentación"). Estas dos
+    // funciones arman/desarman el texto que ya entiende _feWaNormalizarTelefono,
+    // por lo que la validación y el envío siguen exactamente igual.
+    function _feWaLeerTelefono() {
+        var cod = String(_feWaEl('feWaTelefonoCodigo').value || '').trim();
+        var num = String(_feWaEl('feWaTelefonoNumero').value || '').trim();
+        if (!num) return ''; // vacío: se muestra el aviso "no incluye un número telefónico"
+        return '+' + cod + ' ' + num;
+    }
+
+    function _feWaEscribirTelefono(raw) {
+        var inCod = _feWaEl('feWaTelefonoCodigo');
+        var inNum = _feWaEl('feWaTelefonoNumero');
+        // Guion automático: reutiliza el helper de FEReportes.js (el mismo de Enviar Documentación).
+        if (typeof window._feTelefonoEnlazarFormato === 'function') window._feTelefonoEnlazarFormato(inNum, inCod);
+
+        var tel = _feWaNormalizarTelefono(raw);
+        var cod = '503';
+        var num = String(raw == null ? '' : raw);
+        if (tel.ok) {
+            // Solo cambia cómo se muestra: el número que se envía es el mismo (código + número en dígitos).
+            var d = tel.digits;
+            if (d.indexOf('503') === 0)              { cod = '503';         num = d.slice(3); }
+            else if (/^50[1-9]/.test(d))             { cod = d.slice(0, 3); num = d.slice(3); }
+            else if (d.length === 11 && d.charAt(0) === '1') { cod = '1';   num = d.slice(1); }
+            else                                     { cod = d.slice(0, 2); num = d.slice(2); }
+        }
+        inCod.value = cod;
+        inNum.value = (typeof window._feTelefonoFormatear === 'function') ? window._feTelefonoFormatear(cod, num) : num;
+    }
+
     // Deja el modal en su vista principal y llena el bloque de WhatsApp.
     // Si la empresa no tiene correo configurado, solo el bloque de correo
     // queda deshabilitado; WhatsApp sigue disponible.
@@ -787,15 +819,14 @@
             btnX.onclick    = function() { _feCorreoListoCerrar(); };
         }
 
-        var tel = _feWaNormalizarTelefono(doc.telefonoCliente || '');
-        _feWaEl('feWaTelefono').value = tel.ok ? tel.formato : (doc.telefonoCliente || '');
+        _feWaEscribirTelefono(doc.telefonoCliente || '');
         _feWaTelefonoCambio();
     }
 
     // Valida el teléfono mientras se escribe y habilita/deshabilita SOLO
     // el botón de WhatsApp.
     function _feWaTelefonoCambio() {
-        var r     = _feWaNormalizarTelefono(_feWaEl('feWaTelefono').value);
+        var r     = _feWaNormalizarTelefono(_feWaLeerTelefono());
         var aviso = _feWaEl('feWaAviso');
         var btn   = _feWaEl('feWaBtnAbrir');
         if (r.ok) {
@@ -896,7 +927,7 @@
         var doc  = docs[idx];
         if (isNaN(idx) || !doc) { showToast('No se encontró el documento seleccionado.', 'error'); return; }
 
-        var tel = _feWaNormalizarTelefono(_feWaEl('feWaTelefono').value);
+        var tel = _feWaNormalizarTelefono(_feWaLeerTelefono());
         if (!tel.ok) { showToast(tel.motivo, 'error'); return; }
 
         var btn = _feWaEl('feWaBtnAbrir');

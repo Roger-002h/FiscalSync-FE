@@ -1154,6 +1154,120 @@ function _feLimpiarCarpetasVacias(dir) {
   }
 }
 
+// AGREGADO — Organización por MES de documentos agregados a mano.
+// Las funciones de arriba ordenan por tipo/fecha DENTRO del mes donde ya está
+// el archivo; si un .json (y su .pdf) se copió a mano a la carpeta de otro mes,
+// se quedaba ahí. Esta función revisa, en cada carpeta "Facturacion" de cada
+// empresa, el mes real de cada .json (identificacion.fecEmi, el mismo criterio
+// que usa la descarga: _feMesLabelDesdeFecEmi) y, si está en otro mes, lo mueve
+// junto con su .pdf a [Año]/[Mes]/[Misma empresa]/Facturacion/[Tipo]/[Fecha],
+// creando solo las carpetas que hagan falta (_feCarpetaFechaDesdeJson).
+// Reglas:
+//   - Nunca duplica: si en el destino ya existe un archivo con el MISMO nombre,
+//     se conserva el de fecha de modificación más reciente y el otro se descarta.
+//   - Solo mueve cuando el mes no coincide; lo que ya está en su mes no se toca
+//     (el tipo/fecha ya los resuelven las funciones existentes).
+//   - Ignora la carpeta "Reportes". Un .json sin fecha válida, o un .pdf sin su
+//     .json, se deja donde está.
+function _feMoverConservandoReciente(origen, destino) {
+  if (path.resolve(origen) === path.resolve(destino)) return;
+  if (!fs.existsSync(destino)) {
+    _feMoverArchivo(origen, destino);
+    return;
+  }
+  // Mismo nombre en el destino: se queda el más reciente.
+  if (fs.statSync(origen).mtimeMs > fs.statSync(destino).mtimeMs) {
+    fs.unlinkSync(destino);
+    _feMoverArchivo(origen, destino);
+  } else {
+    fs.unlinkSync(origen);
+  }
+}
+
+function _feOrganizarPorMes(rootDir) {
+  const listarDirs = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch (e) {
+      return [];
+    }
+  };
+
+  // Foto inicial de todas las carpetas "Facturacion" existentes.
+  const origenes = [];
+  for (const yearName of listarDirs(rootDir)) {
+    const yearDir = path.join(rootDir, yearName);
+    for (const mesName of listarDirs(yearDir)) {
+      if (mesName.indexOf('FiscalSync - ') !== 0) continue;
+      const mesDir = path.join(yearDir, mesName);
+      for (const empresaName of listarDirs(mesDir)) {
+        const facturacionDir = path.join(mesDir, empresaName, 'Facturacion');
+        if (fs.existsSync(facturacionDir)) origenes.push({ yearName, mesName, empresaName, facturacionDir });
+      }
+    }
+  }
+
+  const tocadas = new Set();
+  for (const o of origenes) {
+    const jsons = {};
+    const pdfs = {};
+    let entradas;
+    try { entradas = fs.readdirSync(o.facturacionDir, { withFileTypes: true }); } catch (e) { continue; }
+    for (const entrada of entradas) {
+      const full = path.join(o.facturacionDir, entrada.name);
+      if (entrada.isDirectory()) {
+        if (entrada.name === 'Reportes') continue;
+        _feListarArchivosRecursivo(full, '.json', jsons);
+        _feListarArchivosRecursivo(full, '.pdf', pdfs);
+      } else if (entrada.isFile()) {
+        const lower = entrada.name.toLowerCase();
+        if (lower.endsWith('.json')) { const b = path.basename(entrada.name, '.json'); (jsons[b] = jsons[b] || []).push(full); }
+        else if (lower.endsWith('.pdf')) { const b = path.basename(entrada.name, '.pdf'); (pdfs[b] = pdfs[b] || []).push(full); }
+      }
+    }
+
+    for (const base in jsons) {
+      for (const jsonPath of jsons[base]) {
+        try {
+          const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+          const fecEmi = data && data.identificacion && data.identificacion.fecEmi;
+          const mesLabel = _feMesLabelDesdeFecEmi(fecEmi);
+          if (!mesLabel) continue; // sin fecha válida: se deja donde está
+          const anio = String(fecEmi).slice(0, 4);
+          const yearCorrecto = 'FiscalSync ' + anio;
+          const mesCorrecto = 'FiscalSync - ' + sanitizeFolderName(mesLabel);
+          if (o.yearName === yearCorrecto && o.mesName === mesCorrecto) continue; // ya está en su mes
+
+          const destFacDir = path.join(rootDir, yearCorrecto, mesCorrecto, o.empresaName, 'Facturacion');
+          fs.mkdirSync(destFacDir, { recursive: true });
+          const destDir = _feCarpetaFechaDesdeJson(jsonPath, destFacDir);
+          if (!destDir) continue;
+
+          // El .pdf viaja con su .json: primero el de la misma carpeta; si no
+          // hay, el único .pdf con ese nombre dentro de la misma "Facturacion".
+          const candidatos = pdfs[base] || [];
+          let pdfPath = candidatos.find((p) => path.dirname(p) === path.dirname(jsonPath));
+          if (!pdfPath && candidatos.length === 1) pdfPath = candidatos[0];
+
+          _feMoverConservandoReciente(jsonPath, path.join(destDir, path.basename(jsonPath)));
+          if (pdfPath && fs.existsSync(pdfPath)) {
+            _feMoverConservandoReciente(pdfPath, path.join(destDir, path.basename(pdfPath)));
+          }
+          tocadas.add(o.facturacionDir);
+          tocadas.add(destFacDir);
+        } catch (e) {
+          console.warn('[Facturación Electrónica] Error organizando documento por mes:', jsonPath, e.message);
+        }
+      }
+    }
+  }
+
+  // Limpieza: carpetas que hayan quedado vacías tras los traslados.
+  for (const dir of tocadas) {
+    try { _feLimpiarCarpetasVacias(dir); } catch (e) { /* noop */ }
+  }
+}
+
 // AGREGADO — recorre TODA la estructura ya existente de exportación
 // ([Raíz]/FiscalSync FE/FiscalSync [Año]/FiscalSync - [Mes] [Año]/[Empresa]/
 // Facturacion/) y le corre _feMigrarSueltos a cada carpeta "Facturacion"
@@ -1205,6 +1319,9 @@ function _feMigrarSueltosTodasLasCarpetas() {
         }
       }
     }
+    // AGREGADO — después de ordenar cada mes por separado, se trasladan al mes
+    // correcto los documentos agregados a mano en la carpeta de otro mes.
+    _feOrganizarPorMes(rootDir);
   } catch (e) {
     console.warn('[Facturación Electrónica] Error recorriendo carpetas para migrar archivos sueltos:', e.message);
   }
