@@ -4201,9 +4201,30 @@
                     <p style="font-size:12px;color:var(--rp-text-secondary);line-height:1.6;margin:0;">Se enviarán estos archivos, generados ahora:</p>
                     <ul id="feEnvDocLista" style="list-style:none;margin:10px 0 0 0;padding:0;max-height:28vh;overflow-y:auto;"></ul>
                     <div id="feEnvDocAvisos" style="display:none;margin-top:10px;font-size:11px;line-height:1.5;"></div>
-                    <label class="f-label" style="margin-top:16px;">Correo del destinatario</label>
-                    <input type="email" id="feEnvDocCorreo" class="f-input" placeholder="destinatario@correo.com" autocomplete="off">
-                    <p id="feEnvDocError" style="display:none;font-size:11px;color:var(--rp-error);line-height:1.5;margin:6px 0 0 0;"></p>
+                    <!-- AGREGADO NUEVO — Canal de envío: Correo (lógica de siempre) o WhatsApp
+                         (ver _feEnvDocSetCanal / _feEnvDocConfirmarWa en FEReportes.js). -->
+                    <div style="display:flex;gap:6px;margin-top:16px;">
+                        <button id="feEnvDocCanalCorreo" type="button" onclick="_feEnvDocSetCanal('correo')" style="flex:1;padding:7px 10px;font-size:11px;font-weight:700;border-radius:9px;cursor:pointer;border:1px solid var(--rp-border-strong);background:transparent;color:var(--rp-text-secondary);">Correo</button>
+                        <button id="feEnvDocCanalWa" type="button" onclick="_feEnvDocSetCanal('whatsapp')" style="flex:1;padding:7px 10px;font-size:11px;font-weight:700;border-radius:9px;cursor:pointer;border:1px solid var(--rp-border-strong);background:transparent;color:var(--rp-text-secondary);">WhatsApp</button>
+                    </div>
+                    <div id="feEnvDocBloqueCorreo">
+                        <label class="f-label" style="margin-top:16px;">Correo del destinatario</label>
+                        <input type="email" id="feEnvDocCorreo" class="f-input" placeholder="destinatario@correo.com" autocomplete="off">
+                        <p id="feEnvDocError" style="display:none;font-size:11px;color:var(--rp-error);line-height:1.5;margin:6px 0 0 0;"></p>
+                        <p id="feEnvDocCorreoAviso" style="display:none;font-size:11px;color:var(--rp-error);line-height:1.5;margin:6px 0 0 0;">El correo no está configurado para esta empresa. Puedes usar WhatsApp.</p>
+                    </div>
+                    <div id="feEnvDocBloqueWa" style="display:none;">
+                        <label class="f-label" style="margin-top:16px;">Número de WhatsApp del destinatario</label>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                                <span style="font-size:13px;color:var(--rp-text-secondary);">+</span>
+                                <input type="text" id="feEnvDocWaCodigo" class="f-input" inputmode="numeric" maxlength="4" placeholder="503" autocomplete="off" style="width:64px;text-align:center;">
+                            </div>
+                            <input type="text" id="feEnvDocWaNumero" class="f-input" inputmode="tel" placeholder="7000-0000" autocomplete="off" style="flex:1;">
+                        </div>
+                        <p id="feEnvDocWaError" style="display:none;font-size:11px;color:var(--rp-error);line-height:1.5;margin:6px 0 0 0;"></p>
+                        <p style="font-size:10px;color:var(--rp-text-secondary);line-height:1.45;margin:8px 0 0 0;">Código de país por defecto: 503 (El Salvador); puedes cambiarlo. Se guarda para esta empresa. Se abrirá WhatsApp Web y los documentos quedarán copiados: en el chat presiona <strong style="color:var(--rp-text-primary);">Ctrl+V</strong>, revisa y envía tú mismo.</p>
+                    </div>
                 </div>
                 <div style="height:1px;background:var(--rp-border-strong);margin:20px 0;"></div>
                 <div style="padding:0 28px 24px 28px;display:flex;justify-content:flex-end;gap:8px;">

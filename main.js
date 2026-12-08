@@ -1612,7 +1612,9 @@ ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos,
     if (texto.length > 1500) texto = texto.slice(0, 1500);
 
     const pedidas = Array.isArray(archivos) ? archivos.filter(function (p) { return typeof p === 'string' && p; }) : [];
-    const rutas = pedidas.filter(function (p) { return /\.(json|pdf)$/i.test(p) && fs.existsSync(p); });
+    // CAMBIO — además de .json/.pdf (ventas individuales) se aceptan .csv y .zip: son los
+    // archivos que genera Reportes DTE → «Enviar Documentación» (anexos y ZIP de ventas).
+    const rutas = pedidas.filter(function (p) { return /\.(json|pdf|csv|zip)$/i.test(p) && fs.existsSync(p); });
     const noExisten = pedidas.filter(function (p) { return rutas.indexOf(p) === -1; });
 
     let copia = { ok: false, detalle: 'No se encontraron los archivos en disco: ' + (noExisten.join(' | ') || '(sin rutas)') };

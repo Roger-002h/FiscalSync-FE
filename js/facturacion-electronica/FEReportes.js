@@ -34,6 +34,7 @@
     // ══════════════════════════════════════════════════════════════════
     var FE_REPORTES_STORE_KEY = 'fe_reportes_docs_v1';
     var FE_ENVDOC_CORREO_KEY = 'fe_envdoc_correo_v1'; // último correo de destino de "Enviar Documentación" (uno por empresa)
+    var FE_ENVDOC_WA_KEY = 'fe_envdoc_wa_v1'; // AGREGADO NUEVO — último WhatsApp de destino { codigo, numero } de "Enviar Documentación" (uno por empresa)
 
     // Tipos CAT-002 que corresponden a cada anexo (confirmado con el
     // usuario: por ahora Anexo 1 solo maneja 03/05/06; Anexo 2 cubre
@@ -1018,8 +1019,10 @@
 
     function _feEnviarDocumentacion() {
         if (_feEnvDocOcupado || _feEnvDocEnviando) return;
+        // CAMBIO — el envío puede ser por correo (sendEmail) o por WhatsApp (abrirWhatsAppFE).
         if (!(window.fiscalAPI && window.fiscalAPI.guardarReporteCsv && window.fiscalAPI.guardarReportePdf &&
-              window.fiscalAPI.buscarVentasZip && window.electronAPI && window.electronAPI.sendEmail)) {
+              window.fiscalAPI.buscarVentasZip &&
+              ((window.electronAPI && window.electronAPI.sendEmail) || window.fiscalAPI.abrirWhatsAppFE))) {
             fsAlert('Esta función solo está disponible en la aplicación de escritorio.');
             return;
         }
@@ -1030,8 +1033,11 @@
 
         var emp = _feRepEmpresaActiva();
         if (!emp || !emp.razon) { fsAlert('No se encontró la empresa activa.'); return; }
-        // Se valida antes de generar nada: sin cuenta de correo no hay envío posible.
-        if (!emp.correosEmail || !emp.correosPass) {
+        // CAMBIO — sin cuenta de correo ya no se bloquea: queda disponible WhatsApp. Solo si no
+        // hay ningún canal posible se avisa antes de generar nada.
+        var correoOk = !!(emp.correosEmail && emp.correosPass && window.electronAPI && window.electronAPI.sendEmail);
+        var waOk = !!(window.fiscalAPI && window.fiscalAPI.abrirWhatsAppFE);
+        if (!correoOk && !waOk) {
             fsAlert('Correo no configurado\nConfigura la cuenta de correo de esta empresa en la sección Correo antes de enviar documentación.');
             return;
         }
@@ -1046,7 +1052,7 @@
             _feEnvDocBloquear(true);
             // Mismo aviso Bienes/Servicios que ya existe (solo aparece si hay exportaciones).
             _feReportesResolverExportacion(anexo2Docs, function () {
-                _feEnvDocGenerar(emp, ini, fin, anexo1Docs, anexo2Docs);
+                _feEnvDocGenerar(emp, ini, fin, anexo1Docs, anexo2Docs, correoOk, waOk);
             });
         });
     }
@@ -1137,7 +1143,7 @@
         modal.classList.add('modal-open');
     }
 
-    function _feEnvDocGenerar(emp, ini, fin, anexo1Docs, anexo2Docs) {
+    function _feEnvDocGenerar(emp, ini, fin, anexo1Docs, anexo2Docs, correoOk, waOk) {
         var rango = formatFecha(ini) + ' al ' + formatFecha(fin);
         var mesLabel = _feRepMesLabelDesdeIso(fin);
         var tipoIng = emp.tipoIng || '1';
@@ -1219,7 +1225,7 @@
                 fsAlert('No hay documentos para enviar\n' + (lineas.join('\n') || 'No se generó ningún archivo.'));
                 return;
             }
-            _feEnvDocAbrirModal({ emp: emp, rango: rango, adjuntos: adjuntos, fallos: fallos, omitidos: omitidos });
+            _feEnvDocAbrirModal({ emp: emp, rango: rango, adjuntos: adjuntos, fallos: fallos, omitidos: omitidos, correoOk: correoOk, waOk: waOk });
         });
     }
 
@@ -1236,9 +1242,163 @@
         var bEnviar = document.getElementById('feEnvDocBtnEnviar');
         var bCancel = document.getElementById('feEnvDocBtnCancelar');
         var input = document.getElementById('feEnvDocCorreo');
-        if (bEnviar) { bEnviar.disabled = enviando; bEnviar.innerText = enviando ? 'Enviando...' : 'Enviar'; bEnviar.style.opacity = enviando ? '0.6' : '1'; }
+        var esWa = _feEnvDocCanal === 'whatsapp';
+        if (bEnviar) { bEnviar.disabled = enviando; bEnviar.innerText = enviando ? (esWa ? 'Abriendo...' : 'Enviando...') : (esWa ? 'Abrir WhatsApp' : 'Enviar'); bEnviar.style.opacity = enviando ? '0.6' : '1'; }
         if (bCancel) { bCancel.disabled = enviando; bCancel.style.opacity = enviando ? '0.6' : '1'; }
         if (input) input.disabled = enviando;
+        ['feEnvDocWaCodigo', 'feEnvDocWaNumero', 'feEnvDocCanalCorreo', 'feEnvDocCanalWa'].forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) el.disabled = enviando;
+        });
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // AGREGADO NUEVO — Canal WhatsApp de "Enviar Documentación".
+    // El modal ofrece Correo (lógica de siempre) o WhatsApp. Con WhatsApp:
+    //   - código de país (por defecto 503, editable) + número, guardados por
+    //     empresa (FE_ENVDOC_WA_KEY, mismo patrón que el correo);
+    //   - se reutiliza fiscalAPI.abrirWhatsAppFE (main.js, 'fe-whatsapp-abrir'):
+    //     copia al portapapeles los archivos generados en ESTA ejecución,
+    //     abre WhatsApp Web en el navegador predeterminado con el mensaje
+    //     escrito (sin enviar) y muestra el aviso Ctrl+V. El usuario pega con
+    //     Ctrl+V y envía él mismo.
+    // ══════════════════════════════════════════════════════════════════
+    var _feEnvDocCanal = 'correo'; // 'correo' | 'whatsapp'
+
+    function _feEnvDocWaGuardado(emp) {
+        var def = { codigo: '503', numero: '' };
+        try {
+            var raw = fsStore.getItem(FE_ENVDOC_WA_KEY);
+            var mapa = raw ? JSON.parse(raw) : {};
+            var v = (emp && emp.id && mapa && mapa[emp.id]) ? mapa[emp.id] : null;
+            if (!v) return def;
+            return { codigo: String(v.codigo || '503'), numero: String(v.numero || '') };
+        } catch (e) { return def; }
+    }
+
+    function _feEnvDocWaGuardar(emp, codigo, numero) {
+        try {
+            if (!emp || !emp.id || !codigo || !numero) return;
+            var raw = fsStore.getItem(FE_ENVDOC_WA_KEY);
+            var mapa = raw ? JSON.parse(raw) : {};
+            if (!mapa || typeof mapa !== 'object') mapa = {};
+            var a = mapa[emp.id];
+            if (a && a.codigo === codigo && a.numero === numero) return;
+            mapa[emp.id] = { codigo: codigo, numero: numero };
+            fsStore.setItem(FE_ENVDOC_WA_KEY, JSON.stringify(mapa));
+            fsStore.flushNow();
+        } catch (e) {
+            console.error('[Enviar Documentación] no se pudo guardar el WhatsApp de destino:', e);
+        }
+    }
+
+    // Deja código y número solo en dígitos y los valida. Para wa.me / WhatsApp Web
+    // el número final es código + número, sin "+", espacios ni guiones.
+    function _feEnvDocWaNormalizar(codigoRaw, numeroRaw) {
+        var cod = String(codigoRaw == null ? '' : codigoRaw).replace(/\D/g, '').replace(/^0+/, '');
+        var num = String(numeroRaw == null ? '' : numeroRaw).replace(/\D/g, '');
+        if (!cod) return { ok: false, campo: 'codigo', motivo: 'Escribe el código de país (ej. 503).' };
+        if (cod.length > 4) return { ok: false, campo: 'codigo', motivo: 'El código de país no es válido (máximo 4 dígitos).' };
+        if (!num) return { ok: false, campo: 'numero', motivo: 'Escribe el número de teléfono.' };
+        // Si el usuario escribió el número ya con el código de El Salvador, no se duplica.
+        if (cod === '503' && num.length === 11 && num.indexOf('503') === 0) num = num.slice(3);
+        if (cod === '503' && num.length !== 8) return { ok: false, campo: 'numero', motivo: 'Un número de El Salvador debe tener 8 dígitos.' };
+        var total = cod + num;
+        if (total.length < 10 || total.length > 15) return { ok: false, campo: 'numero', motivo: 'El número no tiene un formato válido (código de país + número, entre 10 y 15 dígitos).' };
+        return { ok: true, codigo: cod, numero: num, digits: total };
+    }
+
+    function _feEnvDocWaError(msg, campo) {
+        var el = document.getElementById('feEnvDocWaError');
+        if (el) { el.textContent = msg || ''; el.style.display = msg ? 'block' : 'none'; }
+        ['feEnvDocWaCodigo', 'feEnvDocWaNumero'].forEach(function (id) {
+            var inp = document.getElementById(id);
+            if (!inp) return;
+            var marcar = !!msg && (campo === 'ambos' || (campo === 'codigo' && id === 'feEnvDocWaCodigo') || (campo === 'numero' && id === 'feEnvDocWaNumero'));
+            inp.classList.toggle('input-error', marcar);
+        });
+    }
+
+    function _feEnvDocSetCanal(canal) {
+        if (_feEnvDocEnviando) return;
+        var p = _feEnvDocPendiente;
+        if (canal === 'correo' && p && !p.correoOk) canal = 'whatsapp';
+        if (canal === 'whatsapp' && p && !p.waOk) canal = 'correo';
+        _feEnvDocCanal = canal;
+        var esWa = canal === 'whatsapp';
+        var bc = document.getElementById('feEnvDocBloqueCorreo');
+        var bw = document.getElementById('feEnvDocBloqueWa');
+        if (bc) bc.style.display = esWa ? 'none' : '';
+        if (bw) bw.style.display = esWa ? '' : 'none';
+        [['feEnvDocCanalCorreo', !esWa, p && !p.correoOk], ['feEnvDocCanalWa', esWa, p && !p.waOk]].forEach(function (t) {
+            var b = document.getElementById(t[0]);
+            if (!b) return;
+            b.style.background = t[1] ? 'var(--rp-accent)' : 'transparent';
+            b.style.color = t[1] ? '#fff' : 'var(--rp-text-secondary)';
+            b.style.borderColor = t[1] ? 'var(--rp-accent)' : 'var(--rp-border-strong)';
+            b.disabled = !!t[2];
+            b.style.opacity = t[2] ? '0.45' : '1';
+            b.style.cursor = t[2] ? 'not-allowed' : 'pointer';
+        });
+        var aviso = document.getElementById('feEnvDocCorreoAviso');
+        if (aviso) aviso.style.display = (p && !p.correoOk && !esWa) ? 'block' : 'none';
+        var bEnviar = document.getElementById('feEnvDocBtnEnviar');
+        if (bEnviar && !_feEnvDocEnviando) bEnviar.innerText = esWa ? 'Abrir WhatsApp' : 'Enviar';
+        setTimeout(function () {
+            try { document.getElementById(esWa ? 'feEnvDocWaNumero' : 'feEnvDocCorreo').focus(); } catch (e) {}
+        }, 30);
+    }
+
+    // Mensaje genérico (editable luego en WhatsApp antes de enviar): qué se envía,
+    // el detalle de documentos y quién lo envía.
+    function _feEnvDocWaMensaje(p) {
+        var emp = p.emp;
+        var L = [];
+        L.push('Buen día.');
+        L.push('');
+        L.push('Le compartimos la documentación de ventas de ' + emp.razon + ' correspondiente al período ' + p.rango + '.');
+        L.push('');
+        L.push('Documentos que se envían:');
+        p.adjuntos.forEach(function (a) { L.push('• ' + a.nombre); });
+        L.push('');
+        L.push('Enviado por: ' + emp.razon);
+        L.push('Saludos cordiales.');
+        return L.join('\n');
+    }
+
+    function _feEnvDocConfirmarWa() {
+        if (_feEnvDocEnviando || !_feEnvDocPendiente) return;
+        var p = _feEnvDocPendiente;
+        var r = _feEnvDocWaNormalizar(document.getElementById('feEnvDocWaCodigo').value, document.getElementById('feEnvDocWaNumero').value);
+        if (!r.ok) { _feEnvDocWaError(r.motivo, r.campo); return; }
+        if (!p.adjuntos.length) { _feEnvDocWaError('No hay documentos disponibles para enviar.', ''); return; }
+        if (!window.fiscalAPI || !window.fiscalAPI.abrirWhatsAppFE) { _feEnvDocWaError('Esta versión de FiscalSync no puede abrir WhatsApp Web.', ''); return; }
+
+        _feEnvDocWaError('', '');
+        _feEnvDocSetEnviando(true);
+        window.fiscalAPI.abrirWhatsAppFE({
+            telefono: r.digits,
+            mensaje: _feEnvDocWaMensaje(p),
+            archivos: p.adjuntos.map(function (a) { return a.path; })
+        }).then(function (res) {
+            _feEnvDocSetEnviando(false);
+            if (!res || res.error) {
+                _feEnvDocWaError((res && res.error) || 'No se pudo abrir WhatsApp Web.', r.campo === 'codigo' ? 'codigo' : '');
+                showToast('No se pudo abrir WhatsApp Web. Los archivos quedaron guardados en Facturacion/Reportes.', 'error');
+                return;
+            }
+            _feEnvDocWaGuardar(p.emp, r.codigo, r.numero);
+            _feEnvDocCerrar();
+            if (res.copiados) {
+                showToast('Se abrió WhatsApp Web. Los ' + p.adjuntos.length + ' documento(s) ya están copiados: en el chat presiona Ctrl+V, revisa los archivos y confirma el envío.', p.fallos.length ? 'warning' : 'success');
+            } else {
+                showToast('Se abrió WhatsApp Web. Adjunta los documentos (se mostró su carpeta) y confirma el envío desde WhatsApp.', 'warning', { title: 'WhatsApp Web', details: res.detalleCopia ? ('No se pudo copiar al portapapeles: ' + res.detalleCopia) : '' });
+            }
+            if (p.fallos.length) showToast('Faltó generar:\n' + p.fallos.join('\n'), 'warning');
+        }).catch(function (err) {
+            _feEnvDocSetEnviando(false);
+            _feEnvDocWaError('No se pudo abrir WhatsApp Web: ' + ((err && err.message) || String(err)), '');
+        });
     }
 
     function _feEnvDocAbrirModal(p) {
@@ -1270,15 +1430,33 @@
         input.value = _feEnvDocCorreoGuardado(p.emp);
         input.classList.remove('input-error');
         _feEnvDocError('');
+        // AGREGADO NUEVO — precarga del WhatsApp guardado para esta empresa (código por defecto 503).
+        var wa = _feEnvDocWaGuardado(p.emp);
+        var inCod = document.getElementById('feEnvDocWaCodigo');
+        var inNum = document.getElementById('feEnvDocWaNumero');
+        if (inCod && inNum) {
+            inCod.value = wa.codigo;
+            inNum.value = wa.numero;
+            _feEnvDocWaError('', '');
+            if (!inNum._feEnvDocEnter) {
+                inNum._feEnvDocEnter = true;
+                [inCod, inNum].forEach(function (el) {
+                    el.addEventListener('keydown', function (e) { if (e.key === 'Enter') _feEnvDocConfirmar(); });
+                    el.addEventListener('input', function () { _feEnvDocWaError('', ''); });
+                });
+            }
+        }
         _feEnvDocSetEnviando(false);
         if (!input._feEnvDocEnter) {
             input._feEnvDocEnter = true;
             input.addEventListener('keydown', function (e) { if (e.key === 'Enter') _feEnvDocConfirmar(); });
             input.addEventListener('input', function () { input.classList.remove('input-error'); _feEnvDocError(''); });
         }
+        // Canal inicial: Correo si está configurado; si no, WhatsApp.
+        _feEnvDocCanal = p.correoOk ? 'correo' : 'whatsapp';
+        _feEnvDocSetCanal(_feEnvDocCanal);
         modal.style.display = 'flex';
         modal.classList.add('modal-open');
-        setTimeout(function () { try { input.focus(); } catch (e) {} }, 60);
     }
 
     function _feEnvDocCerrar() {
@@ -1378,7 +1556,8 @@
         if (!_feEnvDocOpcion) _feEnvDocOpcion = sel.querySelector('option[value="enviar-doc"]');
         if (!_feEnvDocOpcion) return;
         var emp = _feRepEmpresaActiva();
-        var configurado = !!(emp && emp.correosActivo && emp.correosEmail);
+        // CAMBIO — también disponible sin correo configurado, porque puede enviarse por WhatsApp.
+        var configurado = !!(emp && ((emp.correosActivo && emp.correosEmail) || (window.fiscalAPI && window.fiscalAPI.abrirWhatsAppFE)));
         var presente = _feEnvDocOpcion.parentNode === sel;
         if (configurado && !presente) {
             sel.appendChild(_feEnvDocOpcion);
@@ -1417,6 +1596,7 @@
 
     function _feEnvDocConfirmar() {
         if (_feEnvDocEnviando || !_feEnvDocPendiente) return;
+        if (_feEnvDocCanal === 'whatsapp') { _feEnvDocConfirmarWa(); return; } // AGREGADO NUEVO
         var p = _feEnvDocPendiente;
         var input = document.getElementById('feEnvDocCorreo');
         var correo = String(input.value || '').trim();
@@ -1793,5 +1973,6 @@
     window._feEnviarDocumentacion = _feEnviarDocumentacion;
     window._feEnvDocConfirmar = _feEnvDocConfirmar;
     window._feEnvDocCancelar = _feEnvDocCancelar;
+    window._feEnvDocSetCanal = _feEnvDocSetCanal; // AGREGADO NUEVO — selector Correo/WhatsApp
 
 })();
