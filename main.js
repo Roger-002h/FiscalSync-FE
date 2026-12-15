@@ -6,10 +6,14 @@
 //   - Login / Empresas (a implementar en js/login-admin y js/empresas)
 //   - Actualizaciones automáticas (electron-updater + GitHub Releases)
 // ══════════════════════════════════════════════════════════════════════
-const { app, BrowserWindow, Menu, session, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, session, ipcMain, dialog, shell, Notification } = require('electron');
 const path = require('path');
 const fs   = require('fs');
 const { autoUpdater } = require('electron-updater');
+
+// CAMBIO — mismo appId que electron-builder (package.json): las notificaciones nativas de
+// Windows (ver _feWaNotificarSistema) se muestran con el nombre/ícono de la app.
+if (process.platform === 'win32') app.setAppUserModelId('com.fiscalsync.fe');
 
 // Catálogo CAT-002 (DGII) — lo usa el panel de Clientes de Facturación Electrónica
 const { cat002CodigoDesdeTexto, nombrePorCodigo, CAT_002 } = require('./data/cat002.js');
@@ -1515,212 +1519,214 @@ function _feCopiarArchivosAlPortapapeles(rutas) {
   });
 }
 
-// AGREGADO — Indicador visual flotante «Presiona Ctrl + V para cargar los
-// documentos». Es una ventana propia de FiscalSync, siempre visible por encima de
-// las demás (incluido el navegador con WhatsApp Web), que NO toma el foco (para no
-// interferir con el Ctrl+V en el chat). Se queda visible hasta que el usuario
-// presiona Ctrl + V (o lo cierra con la «×» al pasar el cursor); al detectar el Ctrl + V
-// cambia a «Contenido pegado», se desvanece y se cierra sola. Diseño: píldora HUD
-// (punto verde pulsante + «Presionar Ctrl + V»). Se puede arrastrar para moverla.
-// Detección del Ctrl + V: un proceso PowerShell de solo lectura consulta cada 20 ms
-// si Ctrl y V están presionados (GetAsyncKeyState). NO bloquea ni consume la tecla
-// (el pegado llega normal a WhatsApp), NO registra ninguna otra tecla y se cierra
-// solo al detectar la combinación, al cerrar el aviso, al salir de la app o a los
-// 15 minutos.
-let _feIndicadorCtrlV = null;
-let _feVigiaCtrlV = null;
+// ══════════════════════════════════════════════════════════════════════
+// CAMBIO — Envío por WhatsApp Web: pegado automático + confirmación del Enter.
+// Se ELIMINÓ el aviso flotante «Presionar Ctrl + V» (y su vigía de Ctrl+V):
+// ahora el pegado es automático. WhatsApp Web se abre en el navegador
+// predeterminado (sin cambios), así que FiscalSync no puede leer su contenido;
+// un único proceso PowerShell de apoyo hace lo siguiente:
+//   1) espera a que la ventana en primer plano sea la de WhatsApp (su título
+//      contiene «WhatsApp»);
+//   2) deja una pausa para que el chat termine de cargar (solo cuenta mientras
+//      WhatsApp conserva el primer plano);
+//   3) vuelve a comprobar el primer plano y SOLO entonces simula Ctrl+V (los
+//      archivos ya están en el portapapeles). Si otra ventana tiene el foco, NO
+//      pega: pasa al modo manual (el usuario pega con Ctrl+V);
+//   4) vigila el Enter (solo lectura, GetAsyncKeyState: no lo bloquea ni
+//      registra ninguna otra tecla) con WhatsApp en primer plano. Al detectarlo
+//      avisa al renderer, que marca «Enviado» y escribe el historial.
+// El Enter confirma que el usuario envió desde WhatsApp; no puede confirmar la
+// entrega. Si pasan FE_WA_LIMITE_MIN minutos sin Enter, termina sin registrar.
+// El renderer recibe cada etapa por 'fe-whatsapp-progreso' { ref, etapa }.
+// ══════════════════════════════════════════════════════════════════════
+const FE_WA_CLAVE_VENTANA = 'WhatsApp';  // texto que debe contener el título de la ventana
+const FE_WA_ESPERA_VENTANA_S = 45;       // segundos esperando a que aparezca WhatsApp en primer plano
+const FE_WA_PAUSA_CARGA_MS = 7000;       // pausa para que cargue el chat antes de pegar (ajustable)
+const FE_WA_ENTER_MIN_MS = 1500;         // Enter ignorado justo después de pegar (la vista previa aún carga)
+const FE_WA_LIMITE_MIN = 10;             // tiempo máximo esperando el Enter
 
-function _feDetenerVigiaCtrlV() {
-  if (_feVigiaCtrlV) {
-    try { _feVigiaCtrlV.kill(); } catch (e) { /* ya terminó */ }
-    _feVigiaCtrlV = null;
-  }
+let _feWaAsistente = null; // { hijo, sender, ref } — solo un asistente activo a la vez
+
+function _feWaEmitir(sender, ref, etapa) {
+  try {
+    if (sender && !sender.isDestroyed()) sender.send('fe-whatsapp-progreso', { ref: ref, etapa: etapa });
+  } catch (e) { /* no crítico */ }
 }
 
-function _feIniciarVigiaCtrlV(alDetectar) {
-  _feDetenerVigiaCtrlV();
-  if (process.platform !== 'win32') return;
+// CAMBIO — Notificación NATIVA de Windows (centro de notificaciones del sistema) para las etapas
+// del envío por WhatsApp. Se ve sobre el navegador, no roba el foco (no interfiere con el pegado
+// ni con el Enter) y es silenciosa. Cada etapa reemplaza a la anterior (se cierra la previa).
+// No es crítica: si el sistema no las soporta o están desactivadas (p. ej. «No molestar»), se omite.
+const _FE_WA_NOTIF = {
+  'cargando':      'Cargando información…',
+  'pegado':        'Información pegada. Revisa y presiona Enter para enviar.',
+  'manual':        'No se pudo pegar automáticamente. Presiona Ctrl+V en el chat y luego Enter.',
+  'pegado-manual': 'Información pegada. Presiona Enter para enviar.',
+  'enviado':       'Envío confirmado y registrado en el historial.',
+  'expiro':        'No se detectó el envío (Enter). El documento sigue pendiente.'
+};
+let _feWaNotifActual = null;
+
+function _feWaNotificarSistema(etapa) {
+  try {
+    const cuerpo = _FE_WA_NOTIF[etapa];
+    if (!cuerpo || !Notification.isSupported()) return;
+    if (_feWaNotifActual) { try { _feWaNotifActual.close(); } catch (e) { /* ya cerrada */ } _feWaNotifActual = null; }
+    const opciones = { title: 'WhatsApp Web', body: cuerpo, silent: true };
+    const icono = path.join(__dirname, 'icon.ico');
+    if (fs.existsSync(icono)) opciones.icon = icono;
+    const n = new Notification(opciones);
+    _feWaNotifActual = n;
+    n.on('close', function () { if (_feWaNotifActual === n) _feWaNotifActual = null; });
+    n.show();
+  } catch (e) { console.warn('[Facturación Electrónica] No se pudo mostrar la notificación del sistema:', e.message); }
+}
+
+function _feWaDetenerAsistente(avisarCancelado) {
+  const a = _feWaAsistente;
+  _feWaAsistente = null;
+  if (!a) return;
+  try { a.hijo.kill(); } catch (e) { /* ya terminó */ }
+  if (avisarCancelado) _feWaEmitir(a.sender, a.ref, 'cancelado');
+}
+
+function _feWaIniciarAsistente(sender, ref) {
+  _feWaDetenerAsistente(true);
+  if (process.platform !== 'win32') return false;
   try {
     const { spawn } = require('child_process');
     const script = [
       "$ErrorActionPreference = 'Stop'",
       "Add-Type -TypeDefinition @'",
       "using System;",
+      "using System.Text;",
       "using System.Runtime.InteropServices;",
-      "public static class FsTeclas {",
-      "    [DllImport(\"user32.dll\")]",
-      "    static extern short GetAsyncKeyState(int vKey);",
-      "    public static bool CtrlV() {",
-      "        return (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x56) & 0x8000) != 0;",
+      "public static class FsWa {",
+      "    [DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vKey);",
+      "    [DllImport(\"user32.dll\")] static extern IntPtr GetForegroundWindow();",
+      "    [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);",
+      "    [DllImport(\"user32.dll\")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);",
+      "    public static bool Contiene(string clave) {",
+      "        StringBuilder sb = new StringBuilder(512);",
+      "        GetWindowText(GetForegroundWindow(), sb, 512);",
+      "        return sb.ToString().IndexOf(clave, StringComparison.OrdinalIgnoreCase) >= 0;",
+      "    }",
+      "    public static bool Tecla(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }",
+      "    public static void CtrlV() {",
+      "        keybd_event(0x11, 0, 0, UIntPtr.Zero);",
+      "        keybd_event(0x56, 0, 0, UIntPtr.Zero);",
+      "        keybd_event(0x56, 0, 2, UIntPtr.Zero);",
+      "        keybd_event(0x11, 0, 2, UIntPtr.Zero);",
       "    }",
       "}",
       "'@",
-      "$limite = (Get-Date).AddMinutes(15)",
-      // Si Ctrl+V ya estaba presionado al arrancar, esperar a que se suelte
-      "while ([FsTeclas]::CtrlV()) { Start-Sleep -Milliseconds 30 }",
+      "function Emitir($t) { [Console]::Out.WriteLine($t); [Console]::Out.Flush() }",
+      "$clave = $env:FS_WA_CLAVE",
+      "$pausa = [int]$env:FS_WA_PAUSA_MS",
+      "$espera = [int]$env:FS_WA_ESPERA_S",
+      "$minEnter = [int]$env:FS_WA_ENTER_MIN_MS",
+      "$limite = (Get-Date).AddMinutes([int]$env:FS_WA_LIMITE_MIN)",
+      "Emitir 'ESPERANDO'",
+      "$t0 = Get-Date",
+      "$enfocada = $false",
+      "while ((((Get-Date) - $t0).TotalSeconds) -lt $espera) {",
+      "  if ([FsWa]::Contiene($clave)) { $enfocada = $true; break }",
+      "  Start-Sleep -Milliseconds 150",
+      "}",
+      "$auto = $false",
+      "if ($enfocada) {",
+      "  Emitir 'CARGANDO'",
+      "  $acum = 0; $t1 = Get-Date",
+      "  while ($acum -lt $pausa -and (((Get-Date) - $t1).TotalSeconds) -lt 60) {",
+      "    if ([FsWa]::Contiene($clave)) { $acum += 100 }",
+      "    Start-Sleep -Milliseconds 100",
+      "  }",
+      "  if ($acum -ge $pausa -and [FsWa]::Contiene($clave)) {",
+      "    while ([FsWa]::Tecla(0x11) -or [FsWa]::Tecla(0x56)) { Start-Sleep -Milliseconds 30 }",
+      "    if ([FsWa]::Contiene($clave)) { [FsWa]::CtrlV(); $auto = $true; Emitir 'PEGADO_AUTO' }",
+      "  }",
+      "}",
+      "if (-not $auto) {",
+      "  Emitir 'MANUAL'",
+      "  while ([FsWa]::Tecla(0x11) -and [FsWa]::Tecla(0x56)) { Start-Sleep -Milliseconds 30 }",
+      "  $visto = $false",
+      "  while ((Get-Date) -lt $limite) {",
+      "    if ([FsWa]::Contiene($clave) -and [FsWa]::Tecla(0x11) -and [FsWa]::Tecla(0x56)) { $visto = $true; break }",
+      "    Start-Sleep -Milliseconds 20",
+      "  }",
+      "  if (-not $visto) { Emitir 'EXPIRO'; exit 2 }",
+      "  Emitir 'PEGADO_MANUAL'",
+      "}",
+      "Start-Sleep -Milliseconds $minEnter",
+      "while ([FsWa]::Tecla(0x0D)) { Start-Sleep -Milliseconds 30 }",
       "while ((Get-Date) -lt $limite) {",
-      "  if ([FsTeclas]::CtrlV()) { [Console]::Out.WriteLine('PEGADO'); [Console]::Out.Flush(); exit 0 }",
+      "  if ([FsWa]::Contiene($clave) -and [FsWa]::Tecla(0x0D)) { Emitir 'ENTER'; exit 0 }",
       "  Start-Sleep -Milliseconds 20",
       "}",
+      "Emitir 'EXPIRO'",
       "exit 2"
     ].join('\n');
     const hijo = spawn(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
        '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: Object.assign({}, process.env, {
+          FS_WA_CLAVE: FE_WA_CLAVE_VENTANA,
+          FS_WA_PAUSA_MS: String(FE_WA_PAUSA_CARGA_MS),
+          FS_WA_ESPERA_S: String(FE_WA_ESPERA_VENTANA_S),
+          FS_WA_ENTER_MIN_MS: String(FE_WA_ENTER_MIN_MS),
+          FS_WA_LIMITE_MIN: String(FE_WA_LIMITE_MIN)
+        })
+      }
     );
-    _feVigiaCtrlV = hijo;
-    let detectado = false;
+    const asistente = { hijo: hijo, sender: sender, ref: ref };
+    _feWaAsistente = asistente;
+    const etapas = {
+      ESPERANDO: 'esperando', CARGANDO: 'cargando', PEGADO_AUTO: 'pegado',
+      MANUAL: 'manual', PEGADO_MANUAL: 'pegado-manual', ENTER: 'enviado', EXPIRO: 'expiro'
+    };
+    let resto = '';
     hijo.stdout.on('data', function (d) {
-      if (detectado || String(d).indexOf('PEGADO') === -1) return;
-      detectado = true;
-      try { alDetectar(); } catch (e) { /* no crítico */ }
+      resto += String(d);
+      const lineas = resto.split(/\r?\n/);
+      resto = lineas.pop();
+      lineas.forEach(function (l) {
+        const etapa = etapas[l.trim()];
+        if (!etapa) return;
+        _feWaNotificarSistema(etapa);
+        if (etapa === 'enviado' || etapa === 'expiro') {
+          if (_feWaAsistente === asistente) _feWaAsistente = null;
+          try { hijo.kill(); } catch (e) { /* ya terminó */ }
+        }
+        _feWaEmitir(sender, ref, etapa);
+      });
     });
     hijo.on('error', function (e) {
-      console.warn('[Facturación Electrónica] No se pudo vigilar Ctrl+V:', e.message);
+      console.warn('[Facturación Electrónica] No se pudo iniciar el asistente de WhatsApp:', e.message);
+      if (_feWaAsistente === asistente) { _feWaAsistente = null; _feWaEmitir(sender, ref, 'error'); }
     });
-    hijo.on('exit', function () { if (_feVigiaCtrlV === hijo) _feVigiaCtrlV = null; });
+    hijo.on('exit', function () {
+      // Terminó sin enviar «enviado»/«expiro» (p. ej. falló el script): se avisa para no dejar esperando.
+      if (_feWaAsistente === asistente) { _feWaAsistente = null; _feWaEmitir(sender, ref, 'error'); }
+    });
+    return true;
   } catch (e) {
-    console.warn('[Facturación Electrónica] No se pudo iniciar la detección de Ctrl+V:', e.message);
+    console.warn('[Facturación Electrónica] No se pudo iniciar el asistente de WhatsApp:', e.message);
+    _feWaAsistente = null;
+    return false;
   }
 }
-app.on('before-quit', _feDetenerVigiaCtrlV);
-
-// Tema del indicador: 'oscuro' (por defecto) o 'claro'.
-const _FE_HUD_TEMA = 'oscuro';
-let _feTimerCierreHud = null;
-
-function _feCerrarIndicadorCtrlV() {
-  const win = _feIndicadorCtrlV;
-  _feDetenerVigiaCtrlV();
-  if (_feTimerCierreHud) { clearTimeout(_feTimerCierreHud); _feTimerCierreHud = null; }
-  if (!win || win.isDestroyed()) return;
-  // Pequeño desvanecimiento y se cierra.
-  try { win.webContents.executeJavaScript("document.body.classList.add('out')").catch(function () {}); } catch (e) { /* noop */ }
-  setTimeout(function () { if (!win.isDestroyed()) win.close(); }, 220);
-}
-
-// Al detectar Ctrl + V: el indicador cambia a «Contenido pegado» (estado verde con
-// brillo) unos instantes y luego se desvanece y se cierra.
-function _feIndicadorPegado() {
-  const win = _feIndicadorCtrlV;
-  _feDetenerVigiaCtrlV();
-  if (!win || win.isDestroyed()) return;
-  try {
-    win.webContents.executeJavaScript(
-      "(function(){var h=document.getElementById('ctrlVHud');h.classList.add('pasted');" +
-      "var t=document.getElementById('hudText');t.textContent='Contenido pegado';t.style.color='#86EFAC';" +
-      "document.getElementById('hudShortcut').style.display='none';})()"
-    ).catch(function () {});
-  } catch (e) { /* noop */ }
-  if (_feTimerCierreHud) clearTimeout(_feTimerCierreHud);
-  _feTimerCierreHud = setTimeout(_feCerrarIndicadorCtrlV, 1800);
-}
-
-function _feMostrarIndicadorCtrlV() {
-  try {
-    const { screen } = require('electron');
-    if (_feIndicadorCtrlV && !_feIndicadorCtrlV.isDestroyed()) {
-      if (_feTimerCierreHud) { clearTimeout(_feTimerCierreHud); _feTimerCierreHud = null; }
-      try {
-        _feIndicadorCtrlV.webContents.executeJavaScript(
-          "(function(){document.body.classList.remove('out');var h=document.getElementById('ctrlVHud');h.classList.remove('pasted');" +
-          "var t=document.getElementById('hudText');t.textContent='Presionar';t.style.color='';" +
-          "document.getElementById('hudShortcut').style.display='inline-flex';})()"
-        ).catch(function () {});
-      } catch (e) { /* noop */ }
-      _feIndicadorCtrlV.showInactive();
-      _feIndicadorCtrlV.setAlwaysOnTop(true, 'screen-saver');
-      _feIniciarVigiaCtrlV(_feIndicadorPegado);
-      return;
-    }
-
-    const ancho = 380, alto = 100;
-    // En el monitor donde está el cursor (ahí suele abrirse WhatsApp), abajo al centro.
-    const pantalla = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    const area = pantalla.workArea;
-    const x = Math.round(area.x + (area.width - ancho) / 2);
-    const y = area.y + area.height - alto - 6;
-
-    const win = new BrowserWindow({
-      width: ancho, height: alto, x: x, y: y,
-      frame: false, transparent: true, resizable: false, movable: true,
-      focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false,
-      hasShadow: false, fullscreenable: false, minimizable: false, maximizable: false,
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
-    });
-    _feIndicadorCtrlV = win;
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setMenuBarVisibility(false);
-
-    const claro = _FE_HUD_TEMA === 'claro';
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-:root{
-  --bg:${claro ? 'rgba(255,255,255,.97)' : 'rgba(26,29,36,.96)'};
-  --txt:${claro ? '#1f2937' : '#F4F4F5'};
-  --kbd-bg:${claro ? '#ecfdf5' : 'rgba(34,197,94,.10)'};
-  --kbd-bd:${claro ? '#bbf7d0' : 'rgba(34,197,94,.22)'};
-  --kbd-tx:${claro ? '#166534' : '#86EFAC'};
-  --plus:${claro ? '#9ca3af' : '#71717A'};
-  --sh:${claro ? '0 10px 26px -8px rgba(15,23,42,.28)' : '0 14px 32px -8px rgba(0,0,0,.85)'};
-  --pasted-bg:${claro ? '#dcfce7' : 'rgba(34,197,94,.16)'};
-}
-html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-select:none;font-family:'Inter','Segoe UI',-apple-system,sans-serif}
-body{display:flex;align-items:center;justify-content:center;transition:opacity .2s ease,transform .2s ease}
-body.out{opacity:0;transform:translateY(8px)}
-@keyframes hudEmeraldPulse{
-  0%,100%{border-color:rgba(34,197,94,.24);box-shadow:var(--sh),0 0 12px rgba(34,197,94,.06)}
-  50%{border-color:#22c55e;box-shadow:var(--sh),0 0 24px rgba(34,197,94,.36)}
-}
-.ctrl-v-hud{position:relative;display:inline-flex;align-items:center;gap:11px;padding:10px 20px;border-radius:9999px;
-  background:var(--bg);border:1.5px solid #22c55e;color:var(--txt);font-size:13.5px;font-weight:500;white-space:nowrap;
-  animation:hudEmeraldPulse 2.2s ease-in-out infinite;transition:all .25s ease;-webkit-app-region:drag}
-.ctrl-v-hud.pasted{animation:none;background:var(--pasted-bg);box-shadow:0 0 28px rgba(34,197,94,.45);transform:scale(1.03)}
-.hud-dot{width:8px;height:8px;border-radius:50%;background:#22c55e}
-.hud-flat{font-family:'JetBrains Mono',Consolas,monospace;font-size:11.5px;font-weight:500;padding:2px 8px;border-radius:6px;
-  background:var(--kbd-bg);border:1px solid var(--kbd-bd);color:var(--kbd-tx)}
-.hud-plus{color:var(--plus);font-size:12px}
-a.x{-webkit-app-region:no-drag;display:none;align-items:center;justify-content:center;width:18px;height:18px;margin-right:-8px;border-radius:50%;
-  color:var(--plus);text-decoration:none;font-size:16px;line-height:1}
-.ctrl-v-hud:hover a.x{display:flex}
-a.x:hover{color:var(--txt)}
-</style></head><body>
-<div id="ctrlVHud" class="ctrl-v-hud">
-  <span class="hud-dot"></span>
-  <span id="hudText">Presionar</span>
-  <span id="hudShortcut" style="display:inline-flex;align-items:center;gap:6px;"><span class="hud-flat">Ctrl</span><span class="hud-plus">+</span><span class="hud-flat">V</span></span>
-  <a class="x" href="fs-cerrar://indicador" title="Cerrar">&times;</a>
-</div>
-</body></html>`;
-
-    // La «×» es un enlace especial: se intercepta aquí y cierra la ventana.
-    win.webContents.on('will-navigate', function (e, url) {
-      e.preventDefault();
-      if (String(url).indexOf('fs-cerrar:') === 0) _feCerrarIndicadorCtrlV();
-    });
-    win.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
-    win.on('closed', function () {
-      if (_feIndicadorCtrlV === win) { _feIndicadorCtrlV = null; _feDetenerVigiaCtrlV(); }
-    });
-    win.once('ready-to-show', function () {
-      if (!win.isDestroyed()) { win.showInactive(); win.setAlwaysOnTop(true, 'screen-saver'); }
-    });
-    win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-
-    // Al presionar Ctrl + V, el aviso pasa a «Contenido pegado» y se cierra solo.
-    _feIniciarVigiaCtrlV(_feIndicadorPegado);
-  } catch (e) {
-    console.warn('[Facturación Electrónica] No se pudo mostrar el indicador Ctrl+V:', e.message);
-  }
-}
+app.on('before-quit', function () { _feWaDetenerAsistente(false); });
 
 // CAMBIO — además de abrir WhatsApp Web (enlace oficial, mensaje escrito sin
 // enviar), ahora deja el JSON y el PDF copiados en el portapapeles: en el chat
 // basta Ctrl+V para adjuntar ambos. Solo si no se pudo copiar, se muestra la
 // carpeta con los documentos (comportamiento anterior). Con soloCopiar:true
 // solo se vuelven a copiar los archivos (sin abrir WhatsApp).
-ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos, soloCopiar } = {}) => {
+ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos, soloCopiar, ref } = {}) => {
   try {
     const digitos = String(telefono || '').replace(/\D/g, '');
     if (!/^\d{10,15}$/.test(digitos)) return { error: 'El número telefónico no es válido.' };
@@ -1734,6 +1740,11 @@ ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos,
     const rutas = pedidas.filter(function (p) { return /\.(json|pdf|csv|zip)$/i.test(p) && fs.existsSync(p); });
     const noExisten = pedidas.filter(function (p) { return rutas.indexOf(p) === -1; });
 
+    // CAMBIO — etapas de progreso hacia el renderer (ver 'fe-whatsapp-progreso').
+    const sender = event.sender;
+    const refSeguro = String(ref || '').slice(0, 80);
+    if (refSeguro && !soloCopiar) _feWaEmitir(sender, refSeguro, 'preparando');
+
     let copia = { ok: false, detalle: 'No se encontraron los archivos en disco: ' + (noExisten.join(' | ') || '(sin rutas)') };
     if (rutas.length > 0) {
       copia = await _feCopiarArchivosAlPortapapeles(rutas);
@@ -1746,9 +1757,16 @@ ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos,
     }
 
     const url = 'https://web.whatsapp.com/send?phone=' + digitos + '&text=' + encodeURIComponent(texto);
-    await shell.openExternal(url);
-    // Aviso flotante sobre la pantalla de WhatsApp (permanece hasta que se cierre con la ×).
-    if (copiados) _feMostrarIndicadorCtrlV();
+    if (refSeguro) _feWaEmitir(sender, refSeguro, 'abriendo');
+    // CAMBIO — el asistente (pegado automático + Enter) arranca ANTES de abrir el navegador
+    // para no perder el cambio de ventana. Solo si los archivos quedaron en el portapapeles.
+    const asistenteActivo = !!(copiados && refSeguro && _feWaIniciarAsistente(sender, refSeguro));
+    try {
+      await shell.openExternal(url);
+    } catch (eAbrir) {
+      if (asistenteActivo) _feWaDetenerAsistente(false);
+      throw eAbrir;
+    }
 
     if (!copiados) {
       // Respaldo: mostrar los documentos en su carpeta (solo lectura), todos seleccionados.
@@ -1765,7 +1783,7 @@ ipcMain.handle('fe-whatsapp-abrir', async (event, { telefono, mensaje, archivos,
       } catch (e) { /* mostrar la carpeta no es crítico */ }
     }
 
-    return { ok: true, copiados: copiados, detalleCopia: copia.detalle };
+    return { ok: true, copiados: copiados, detalleCopia: copia.detalle, automatico: asistenteActivo };
   } catch (e) {
     return { error: e.message };
   }

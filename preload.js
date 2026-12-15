@@ -94,9 +94,15 @@ contextBridge.exposeInMainWorld('fiscalAPI', {
     // Abre el enlace oficial de WhatsApp Web (chat del número, mensaje
     // prellenado SIN enviar) y muestra en su carpeta el JSON y el PDF de la
     // venta para que el usuario los adjunte a mano. No toca los archivos.
-    // params: { telefono (con código de país), mensaje, archivos: [jsonPath, pdfPath] }
-    // Devuelve: { ok: true } | { error }
-    abrirWhatsAppFE: (params) => ipcRenderer.invoke('fe-whatsapp-abrir', params)
+    // params: { telefono (con código de país), mensaje, archivos: [jsonPath, pdfPath], ref }
+    //   ref: identificador que elige el renderer para recibir el progreso de ESTE envío.
+    // Devuelve: { ok: true, copiados, automatico } | { error }
+    abrirWhatsAppFE: (params) => ipcRenderer.invoke('fe-whatsapp-abrir', params),
+
+    // cb({ ref, etapa }) — progreso del envío por WhatsApp. etapa: 'preparando' | 'abriendo' |
+    // 'esperando' | 'cargando' | 'pegado' (Ctrl+V automático hecho) | 'manual' (no se pudo pegar solo) |
+    // 'pegado-manual' | 'enviado' (se detectó el Enter en WhatsApp) | 'expiro' | 'cancelado' | 'error'
+    onWhatsAppProgreso: (callback) => ipcRenderer.on('fe-whatsapp-progreso', (event, data) => callback(data))
 });
 
 // ── electronAPI — usado por el módulo de Correo ──────────────────────────

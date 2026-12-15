@@ -994,8 +994,93 @@
         _feWaEl('feCorreoListoFooter').style.display = '';
     }
 
-    // «Continuar en WhatsApp»: abre WhatsApp Web (mensaje escrito, sin
-    // enviar) y muestra los dos archivos en su carpeta.
+    // ════════════════════════════════════════════════════════════════════
+    // CAMBIO — Envío por WhatsApp: pegado automático, notificaciones por etapas
+    // y registro SOLO cuando se confirma el Enter.
+    // main.js ('fe-whatsapp-abrir') copia los documentos, abre WhatsApp Web, pega
+    // solo (Ctrl+V automático) y vigila el Enter; cada etapa llega aquí por
+    // fiscalAPI.onWhatsAppProgreso. Estas funciones las comparte también
+    // FEReportes.js («Enviar Documentación» por WhatsApp). Las notificaciones usan
+    // showToast con una sola tarjeta que se actualiza (category + replace).
+    // ════════════════════════════════════════════════════════════════════
+    var _feWaSuscripciones = {};      // ref → { onEnter }
+    var _feWaListenerInstalado = false;
+
+    function _feWaNuevaRef() {
+        return 'wa-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    }
+
+    function _feWaToast(msg, tipo, duracion) {
+        showToast(msg, tipo || 'info', { title: 'WhatsApp Web', category: 'fe-whatsapp', replace: true, duration: duracion || 4000 });
+    }
+
+    function _feWaSuscribir(ref, onEnter) {
+        _feWaSuscripciones[ref] = { onEnter: onEnter };
+        if (!_feWaListenerInstalado && window.fiscalAPI && typeof window.fiscalAPI.onWhatsAppProgreso === 'function') {
+            window.fiscalAPI.onWhatsAppProgreso(_feWaManejarProgreso);
+            _feWaListenerInstalado = true;
+        }
+    }
+
+    function _feWaDesuscribir(ref) { delete _feWaSuscripciones[ref]; }
+
+    function _feWaManejarProgreso(d) {
+        if (!d || !_feWaSuscripciones[d.ref]) return;
+        var s = _feWaSuscripciones[d.ref];
+        switch (d.etapa) {
+            case 'preparando':    _feWaToast('Preparando los documentos…', 'info', 6000); break;
+            case 'abriendo':      _feWaToast('Abriendo el chat de WhatsApp Web…', 'info', 8000); break;
+            case 'esperando':     _feWaToast('Esperando a que se abra WhatsApp Web…', 'info', 8000); break;
+            case 'cargando':      _feWaToast('Cargando el chat de WhatsApp…', 'info', 8000); break;
+            case 'pegado':        _feWaToast('Documentos pegados en el chat. Revisa y presiona Enter para enviar.', 'info', 6000); break;
+            case 'manual':        _feWaToast('No se pudo pegar automáticamente. Los documentos siguen copiados: presiona Ctrl+V en el chat y luego Enter.', 'warning', 8000); break;
+            case 'pegado-manual': _feWaToast('Documentos pegados. Presiona Enter para enviar.', 'info', 6000); break;
+            case 'enviado':
+                _feWaDesuscribir(d.ref);
+                try { if (s.onEnter) s.onEnter(); } catch (e) { console.warn('[FE WhatsApp] No se pudo registrar el envío:', e); }
+                _feWaToast('Envío por WhatsApp confirmado y registrado en el historial.', 'success', 5000);
+                break;
+            case 'expiro':
+                _feWaDesuscribir(d.ref);
+                _feWaToast('No se detectó el envío en WhatsApp (Enter). El documento sigue pendiente y no se registró.', 'warning', 8000);
+                break;
+            case 'error':
+                _feWaDesuscribir(d.ref);
+                _feWaToast('No se pudo vigilar el envío en WhatsApp. El documento sigue pendiente y no se registró.', 'warning', 8000);
+                break;
+            case 'cancelado':
+                _feWaDesuscribir(d.ref); // lo reemplazó otro envío por WhatsApp: se ignora en silencio
+                break;
+        }
+    }
+
+    // Marca el documento como enviado por WhatsApp y deja la entrada en el historial
+    // (el mismo que usa el correo, vía _correosRegistrarEnHistorial). Se llama SOLO al
+    // confirmarse el Enter. El documento se ubica por número + JSON (no por posición).
+    function _feWaRegistrarEnvioDoc(snap, destino) {
+        try {
+            var docs = _correosLoadDocs();
+            var pos = -1;
+            for (var k = 0; k < docs.length; k++) {
+                if (docs[k].numDoc === snap.numDoc && docs[k].jsonPath === snap.jsonPath) { pos = k; break; }
+            }
+            if (pos >= 0) {
+                docs[pos].estado = 'enviado';
+                docs[pos].enviadoPor = 'whatsapp';
+                docs[pos].fechaEnvio = new Date().toISOString();
+                _correosSaveDocs(docs);
+            }
+            if (typeof _correosRegistrarEnHistorial === 'function') {
+                var base = pos >= 0 ? docs[pos] : snap;
+                _correosRegistrarEnHistorial(Object.assign({}, base, { correoCliente: destino, estado: 'enviado' }), true, '');
+            }
+            _feCorreoActualizarStats();
+            _feCorreoRefreshActiveTab();
+        } catch (eWa) { console.warn('[FE Correo] No se pudo marcar el envío por WhatsApp:', eWa); }
+    }
+
+    // «Continuar en WhatsApp»: copia los documentos, abre WhatsApp Web (mensaje
+    // escrito, sin enviar), pega solo y espera tu Enter para registrar el envío.
     function _feWaContinuar() {
         if (!_feWaEstado) return;
         if (!window.fiscalAPI || !window.fiscalAPI.abrirWhatsAppFE) {
@@ -1004,38 +1089,29 @@
         }
         var btn = _feWaEl('feWaBtnContinuar');
         btn.disabled = true;
-        var _waIdx = _feWaEstado.idx; // se guarda antes de cerrar el modal
+        var _waSnap    = Object.assign({}, _correosLoadDocs()[_feWaEstado.idx] || {}); // antes de cerrar el modal
+        var _waDestino = 'WhatsApp ' + _feWaFormatear(_feWaEstado.digits);
+        var _waRef     = _feWaNuevaRef();
+        _feWaSuscribir(_waRef, function() { _feWaRegistrarEnvioDoc(_waSnap, _waDestino); });
+        _feWaToast('Preparando los documentos…', 'info', 6000);
         window.fiscalAPI.abrirWhatsAppFE({
             telefono: _feWaEstado.digits,
             mensaje:  _feWaEl('feWaMensaje').value,
-            archivos: [_feWaEstado.jsonPath, _feWaEstado.pdfPath]
+            archivos: [_feWaEstado.jsonPath, _feWaEstado.pdfPath],
+            ref:      _waRef
         }).then(function(res) {
             btn.disabled = false;
             if (res && res.ok) {
-                // AGREGADO — Al continuar en WhatsApp el envío queda confirmado en «Envíos»:
-                // el documento pasa a estado 'enviado' (✓ Enviado) y se actualizan los
-                // contadores y la lista. No toca el historial de correos.
-                try {
-                    var _docsWa = _correosLoadDocs();
-                    if (_docsWa[_waIdx]) {
-                        _docsWa[_waIdx].estado = 'enviado';
-                        _docsWa[_waIdx].enviadoPor = 'whatsapp';
-                        _docsWa[_waIdx].fechaEnvio = new Date().toISOString();
-                        _correosSaveDocs(_docsWa);
-                        _feCorreoActualizarStats();
-                        _feCorreoRefreshActiveTab();
-                    }
-                } catch (eWa) { console.warn('[FE Correo] No se pudo marcar el envío por WhatsApp:', eWa); }
-                // WhatsApp Web ya se abrió: se cierra el modal de envío (y el
-                // panel «Envíos» si estaba abierto) para dejar libre la pantalla de WhatsApp.
+                // WhatsApp Web ya se abrió: se cierra el modal de envío (y el panel «Envíos»
+                // si estaba abierto). El documento NO se marca aún: solo al confirmarse el Enter.
                 _feCorreoListoCerrar();
                 _feCorreoCerrarDropdown();
-                if (res.copiados) {
-                    showToast('Se abrió WhatsApp Web. El JSON y el PDF ya están copiados: en el chat presiona Ctrl+V, revisa los archivos y confirma el envío.', 'success');
-                } else {
-                    showToast('Se abrió WhatsApp Web. Adjunta el JSON y el PDF (se mostró su carpeta) y confirma el envío desde WhatsApp.', 'success', { title: 'WhatsApp Web', details: res.detalleCopia ? ('No se pudo copiar al portapapeles: ' + res.detalleCopia) : '' });
+                if (!res.copiados) {
+                    _feWaDesuscribir(_waRef);
+                    showToast('Se abrió WhatsApp Web. Adjunta el JSON y el PDF (se mostró su carpeta) y confirma el envío desde WhatsApp. Este envío no se registrará automáticamente.', 'warning', { title: 'WhatsApp Web', details: res.detalleCopia ? ('No se pudo copiar al portapapeles: ' + res.detalleCopia) : '' });
                 }
             } else {
+                _feWaDesuscribir(_waRef);
                 showToast('No se pudo abrir WhatsApp Web. Tus documentos y respaldos no se modificaron.', 'error', {
                     title: 'WhatsApp Web',
                     details: (res && res.error) || ''
@@ -1043,6 +1119,7 @@
             }
         }).catch(function(e) {
             btn.disabled = false;
+            _feWaDesuscribir(_waRef);
             showToast('No se pudo abrir WhatsApp Web. Tus documentos y respaldos no se modificaron.', 'error', {
                 title: 'WhatsApp Web',
                 details: (e && e.message) || ''

@@ -1,15 +1,15 @@
-## Novedades de la versión 1.1.10
+## Novedades de la versión 1.1.11
 
 ### Nuevas funciones
-- Los anexos de Crédito Fiscal y Consumidor Final ahora incluyen la clasificación "Tipo de Ingreso", además de "Tipo Op.". Ambas opciones están disponibles para clasificar las operaciones al generar los anexos.
-- Organización automática de carpetas al iniciar el programa: si agregaste documentos `.json` y `.pdf` manualmente, el programa los revisa al abrir, los clasifica según el mes al que pertenecen y los traslada a la carpeta que corresponde, creando las carpetas necesarias cuando hace falta. Los documentos agregados manualmente reciben el mismo tratamiento que los descargados desde el programa.
-- Los archivos `.json` y `.pdf` se mantienen relacionados entre sí durante la organización, sin duplicarse y sin sobrescribir documentos existentes.
+- Envío por WhatsApp con pegado automático: al enviar documentos por WhatsApp, el programa abre el chat del destinatario y pega los documentos por ti. Ya no necesitas presionar Ctrl+V; solo revisa y presiona Enter para enviar. Funciona tanto en "Documento listo para enviar" como en "Enviar documentación".
+- Registro de los envíos por WhatsApp: cuando confirmas el envío con Enter, el documento queda marcado como "Enviado" y se agrega al "Historial Reciente", igual que los envíos por correo. En el historial aparece el número de WhatsApp del destinatario. Si no se confirma el envío, el documento sigue pendiente y no se registra.
+- Notificaciones del proceso de envío: al presionar "Enviar por WhatsApp" ahora verás el avance paso a paso ("Preparando los documentos…", "Abriendo el chat de WhatsApp Web…", "Cargando el chat…"). Además, aparecen notificaciones de Windows sobre el navegador: "Cargando información…", "Información pegada" y "Envío confirmado y registrado en el historial".
 
 ### Mejoras
-- Los documentos `.json` y `.pdf` agregados manualmente a las carpetas ahora son reconocidos por la generación de anexos y por todas las opciones del apartado "Reportes", igual que los descargados desde el programa.
-- El campo "Teléfono del destinatario" en "Documento listo para enviar" ahora da formato automático al número mientras lo escribes: el guion se agrega solo (por ejemplo, +503 7559-0846). Ya no necesitas escribirlo manualmente.
-- El campo "Número de WhatsApp del destinatario" en "Enviar documentación" aplica el mismo formato automático con guion.
-- El campo de teléfono en "Documento listo para enviar" ahora tiene el mismo diseño que el campo de número en "Enviar documentación", para que ambas pantallas se vean y se usen igual.
+- Se eliminó el aviso flotante "Presionar Ctrl + V", porque el pegado ahora es automático.
+- Si el programa no puede pegar los documentos por sí solo, te avisa y los deja copiados para que los pegues con Ctrl+V; el envío igualmente se registra al presionar Enter.
+- Ya no queda el programa "sin hacer nada" al presionar "Enviar por WhatsApp": siempre se muestra en qué paso va el proceso.
+- Se actualizaron los textos de "Documento listo para enviar" y "Enviar documentación" para explicar el nuevo funcionamiento.
 
 ### Mejoras internas
-- Los procesos de descarga de documentos y la generación de reportes siguen funcionando igual que antes. Tus datos y configuraciones se conservan.
+- El envío por correo, las descargas de documentos y la generación de reportes siguen funcionando igual que antes. Tus datos y configuraciones se conservan.

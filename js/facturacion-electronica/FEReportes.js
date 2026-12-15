@@ -1579,27 +1579,35 @@
 
         _feEnvDocWaError('', '');
         _feEnvDocSetEnviando(true);
+        // CAMBIO — pegado automático + registro en Correo → Historial SOLO al confirmarse el Enter
+        // (helpers compartidos en FECorreo.js: _feWaSuscribir / _feWaToast).
+        var _waRef = _feWaNuevaRef();
+        var _waDestino = 'WhatsApp ' + ((typeof _feWaFormatear === 'function') ? _feWaFormatear(r.digits) : ('+' + r.digits));
+        _feWaSuscribir(_waRef, function () { _feEnvDocRegistrarEnCorreo(p, _waDestino); });
+        _feWaToast('Preparando los documentos…', 'info', 6000);
         window.fiscalAPI.abrirWhatsAppFE({
             telefono: r.digits,
             mensaje: _feEnvDocWaMensaje(p),
-            archivos: p.adjuntos.map(function (a) { return a.path; })
+            archivos: p.adjuntos.map(function (a) { return a.path; }),
+            ref: _waRef
         }).then(function (res) {
             _feEnvDocSetEnviando(false);
             if (!res || res.error) {
+                _feWaDesuscribir(_waRef);
                 _feEnvDocWaError((res && res.error) || 'No se pudo abrir WhatsApp Web.', r.campo === 'codigo' ? 'codigo' : '');
                 showToast('No se pudo abrir WhatsApp Web. Los archivos quedaron guardados en Facturacion/Reportes.', 'error');
                 return;
             }
             _feEnvDocWaGuardar(p.emp, r.codigo, r.numero);
             _feEnvDocCerrar();
-            if (res.copiados) {
-                showToast('Se abrió WhatsApp Web. Los ' + p.adjuntos.length + ' documento(s) ya están copiados: en el chat presiona Ctrl+V, revisa los archivos y confirma el envío.', p.fallos.length ? 'warning' : 'success');
-            } else {
-                showToast('Se abrió WhatsApp Web. Adjunta los documentos (se mostró su carpeta) y confirma el envío desde WhatsApp.', 'warning', { title: 'WhatsApp Web', details: res.detalleCopia ? ('No se pudo copiar al portapapeles: ' + res.detalleCopia) : '' });
+            if (!res.copiados) {
+                _feWaDesuscribir(_waRef);
+                showToast('Se abrió WhatsApp Web. Adjunta los documentos (se mostró su carpeta) y confirma el envío desde WhatsApp. Este envío no se registrará automáticamente.', 'warning', { title: 'WhatsApp Web', details: res.detalleCopia ? ('No se pudo copiar al portapapeles: ' + res.detalleCopia) : '' });
             }
             if (p.fallos.length) showToast('Faltó generar:\n' + p.fallos.join('\n'), 'warning');
         }).catch(function (err) {
             _feEnvDocSetEnviando(false);
+            _feWaDesuscribir(_waRef);
             _feEnvDocWaError('No se pudo abrir WhatsApp Web: ' + ((err && err.message) || String(err)), '');
         });
     }
