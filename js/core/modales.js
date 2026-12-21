@@ -104,6 +104,78 @@
         ok.onclick = function() { close(); };
     }
 
+    // Modal pequeño para elegir el mes que reemplaza a {MES} en el detalle
+    // automático, con una lista desplegable propia. Si se cancela, no se
+    // llama a onOk.
+    function fsElegirMes(onOk) {
+        var modal  = document.getElementById('fsMesModal');
+        var campo  = document.getElementById('fsMesCampo');
+        var texto  = document.getElementById('fsMesTexto');
+        var lista  = document.getElementById('fsMesLista');
+        var ok     = document.getElementById('fsMesOk');
+        var cancel = document.getElementById('fsMesCancel');
+        var actual = new Date().getMonth();
+        var elegido = actual;
+
+        lista.innerHTML = MONTH_NAMES.map(function(m) {
+            return '<button type="button" role="option" tabindex="-1" class="fs-mes">' + m + '</button>';
+        }).join('');
+        var opciones = lista.querySelectorAll('.fs-mes');
+
+        function marcar(i) {
+            elegido = i;
+            texto.textContent = MONTH_NAMES[i];
+            opciones.forEach(function(o, n) { o.setAttribute('aria-selected', String(n === i)); });
+        }
+        function abrir() {
+            lista.hidden = false;
+            campo.setAttribute('aria-expanded', 'true');
+            opciones[elegido].focus();
+        }
+        function plegar() {
+            lista.hidden = true;
+            campo.setAttribute('aria-expanded', 'false');
+        }
+        opciones.forEach(function(o, i) {
+            o.onclick = function() { marcar(i); plegar(); ok.focus(); };
+        });
+        campo.onclick = function() { if (lista.hidden) abrir(); else plegar(); };
+
+        function close() {
+            ok.onclick = null;
+            cancel.onclick = null;
+            campo.onclick = null;
+            modal.onclick = null;
+            modal.onkeydown = null;
+            plegar();
+            _cerrarModalAnimado(modal);
+        }
+        ok.onclick     = function() { var mes = MONTH_NAMES[elegido]; close(); setTimeout(function() { onOk(mes); }, 160); };
+        cancel.onclick = function() { close(); };
+        // Clic fuera de la lista: solo la pliega
+        modal.onclick = function(e) { if (!e.target.closest('.fs-select')) plegar(); };
+        modal.onkeydown = function(e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (lista.hidden) close(); else { plegar(); campo.focus(); }
+            } else if (e.key === 'Tab') {
+                plegar();
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (lista.hidden) { abrir(); return; }
+                var n = Array.prototype.indexOf.call(opciones, document.activeElement);
+                opciones[(n + (e.key === 'ArrowDown' ? 1 : 11)) % 12].focus();
+            }
+        };
+
+        marcar(actual);
+        plegar();
+        modal.style.display = 'flex';
+        modal.classList.add('modal-open');
+        campo.focus();
+    }
+
     // ══════════════════════════════════════════════════════════════════
     // AGREGADO NUEVO — Cambio 07 (Animaciones), 2da vuelta: cierre animado
     // de modales. Todas las funciones closeXxxModal() de este archivo

@@ -1,14 +1,14 @@
-## Novedades de la versión 1.1.12
+## Novedades de la versión 1.1.13
 
 ### Nuevas funciones
-- Renombrar documentos DTE: nuevo interruptor en Administración → Sistema. Al activarlo, el PDF y el JSON de los documentos que descargues a partir de ese momento se guardan con un nombre corto y ordenado (por ejemplo, "DTE-14-000000000000002"). Los ceros del correlativo se conservan.
-- El interruptor viene desactivado. Mientras esté así, los documentos se siguen guardando con su código de generación. La preferencia se conserva al cerrar el programa y aplica a todas las empresas.
+- Elegir el mes del detalle: cuando el texto de "Producto/Descripción" incluye {MES}, ahora aparece una ventana para elegir el mes antes de agregar el detalle. El mes actual viene seleccionado.
+- Si cancelas esa ventana, el cliente queda cargado y no se agrega el detalle. Si el texto no incluye {MES}, la ventana no aparece.
 
 ### Mejoras
-- El envío por correo y por WhatsApp ahora encuentra los documentos en cualquier mes de la empresa, con nombre corto o con código de generación, aunque la ruta guardada haya cambiado.
-- Si no es posible renombrar un documento (por ejemplo, porque ya existe otro con el mismo nombre), se conserva su nombre original y se muestra el motivo en el aviso de descarga.
-- Activar o desactivar el interruptor no cambia el nombre de los documentos que ya tenías guardados.
+- La ventana usa una lista desplegable con el mismo estilo del programa, en tema claro y oscuro, con los botones centrados. También se puede manejar con el teclado.
+- Se corrigió un error que impedía agregar el detalle cuando el texto incluía {MES}.
+- Al llenar un cliente sin tipo de documento, Hacienda ahora muestra "-- Seleccione --" en el campo "Tipo Doc" en lugar de dejarlo en blanco. En Crédito Fiscal se sigue usando NIT.
 
 ### Mejoras internas
-- Protección al reorganizar documentos por mes: un documento ya no puede reemplazar a otro distinto que tenga el mismo nombre.
-- La estructura de carpetas y el contenido de los PDF y JSON no cambian. Tus datos y configuraciones se conservan.
+- Se actualizó el texto de ayuda de "Producto/Descripción" para explicar cómo funciona {MES}.
+- Tus datos y configuraciones se conservan.

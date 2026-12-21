@@ -769,7 +769,14 @@
                     'var elNit = await wait("nit");' +
                     'if (elNit && nitParaCcf) set(elNit, nitParaCcf);' +
                 '} else {' +
-                    'var tDoc2 = await wait("tipoDocumento"); if (tDoc2) set(tDoc2, c.tDoc);' +
+                    'var tDoc2 = await wait("tipoDocumento");' +
+                    // "-- Seleccione --" en Hacienda no tiene value="" sino
+                    // "0: null" (Angular): asignar "" dejaba el campo en blanco.
+                    'if (tDoc2) {' +
+                        'var vDoc = c.tDoc;' +
+                        'if (!vDoc) { var sinTipo = Array.from(tDoc2.options || []).find(function(o){ return /^\\d+: null$/.test(o.value); }); vDoc = sinTipo ? sinTipo.value : null; }' +
+                        'set(tDoc2, vDoc);' +
+                    '}' +
                     'var docField = c.tDoc === "13" ? "dui" : "nit";' +
                     'var elDoc = await wait(docField); if (elDoc) set(elDoc, c.num);' +
                 '}' +
@@ -910,7 +917,13 @@
         if (_feDetalleEstaCompleto(c.detalle)) {
             console.log('[FiscalSync][Detalle automático] Cliente con configuración propia detectada — se ejecutará al terminar el llenado del receptor.');
             _fillPromise.then(function() {
-                _feDetalleAutoAgregar(wv, c.detalle, modo);
+                if (c.detalle.producto.indexOf('{MES}') === -1) {
+                    _feDetalleAutoAgregar(wv, c.detalle, modo);
+                    return;
+                }
+                fsElegirMes(function(mes) {
+                    _feDetalleAutoAgregar(wv, c.detalle, modo, mes);
+                });
             });
         } else if (c.detalle && c.detalle.activo) {
             // AGREGADO NUEVO — aviso solo por consola (no interrumpe al
@@ -931,18 +944,12 @@
         return !!(detalle.tipo && detalle.cantidad && detalle.producto && detalle.tipoVenta && detalle.precio);
     }
 
-    // Sustituye el marcador {MES} (si está presente) por el nombre del mes
-    // actualmente activo en Facturación Electrónica — reutiliza el mismo
-    // mes que ya maneja este módulo (_feMesIndex, sincronizado con
-    // Gestión vía _sincronizarMesFEconGestion) y el mismo arreglo
-    // MONTH_NAMES de core/estado.js, sin crear una lista de meses nueva.
-    // Si la plantilla no incluye {MES}, se devuelve tal cual (no fuerza
-    // el cambio mensual en descripciones que no lo necesitan).
-    function _feDetalleResolverProducto(plantilla) {
+    // Sustituye el marcador {MES} (si está presente) por el mes que el
+    // usuario eligió en el modal (fsElegirMes). Sin {MES}, el texto se
+    // devuelve tal cual.
+    function _feDetalleResolverProducto(plantilla, mes) {
         if (!plantilla) return '';
-        if (plantilla.indexOf('{MES}') === -1) return plantilla;
-        var mes = MONTH_NAMES[_feMesIndex] || MONTH_NAMES[new Date().getMonth()];
-        return plantilla.split('{MES}').join(mes);
+        return plantilla.split('{MES}').join(mes || '');
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -981,10 +988,10 @@
     // DOM pero deshabilitado (p. ej. mientras el formulario del receptor
     // todavía no termina de validarse) no dispara clic real.
     // ════════════════════════════════════════════════════════════════════
-    function _feDetalleAutoAgregar(wv, detalle, modo) {
+    function _feDetalleAutoAgregar(wv, detalle, modo, mes) {
         if (!wv || !wv.executeJavaScript) return;
 
-        var producto = _feDetalleResolverProducto(detalle.producto);
+        var producto = _feDetalleResolverProducto(detalle.producto, mes);
         var datos = {
             tipo: detalle.tipo,
             cantidad: detalle.cantidad,
