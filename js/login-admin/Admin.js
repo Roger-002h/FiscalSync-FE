@@ -486,6 +486,30 @@
     // Proyecto FiscalSync FE — de 4 pestañas (usuarios/parámetros/sistema/
     // escaneoqr) a solo 2: "Parámetros" (catálogos de Libros IVA) y
     // "Escaneo QR" no forman parte de este proyecto.
+    // Interruptor "Renombrar documentos DTE" (la preferencia la guarda main.js).
+    function _pintarRenombrarDte(on) {
+        var el = document.getElementById('adminRenombrarDteToggle');
+        if (!el) return;
+        el.classList.toggle('on', on);
+        el.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+
+    function loadRenombrarDteUI() {
+        if (!window.fiscalAPI || !window.fiscalAPI.getRenombrarDte) return;
+        window.fiscalAPI.getRenombrarDte().then(function(res) {
+            if (res && res.ok) _pintarRenombrarDte(res.renombrar);
+        });
+    }
+
+    function toggleRenombrarDte() {
+        var el = document.getElementById('adminRenombrarDteToggle');
+        if (!el || !window.fiscalAPI || !window.fiscalAPI.setRenombrarDte) return;
+        window.fiscalAPI.setRenombrarDte(!el.classList.contains('on')).then(function(res) {
+            if (res && res.ok) _pintarRenombrarDte(res.renombrar);
+            else fsAlert('No se pudo guardar la preferencia.');
+        });
+    }
+
     function switchAdminTab(tab) {
         var usersStep     = document.getElementById('adminUsersStep');
         var sistemaStep   = document.getElementById('adminSistemaStep');
@@ -507,6 +531,7 @@
             // y dejaba vacía la casilla del límite al abrir Sistema.
             if (typeof loadExportConfigUI === 'function') loadExportConfigUI(); // AGREGADO NUEVO (Cambio 03)
             loadEmpresasLimiteUI(); // AGREGADO NUEVO — Multiempresa
+            loadRenombrarDteUI();
             if (typeof loadAutoUpdateUI === 'function') loadAutoUpdateUI(); // AGREGADO NUEVO — Actualizaciones Automáticas (Actualizaciones.js)
         } else {
             usersStep.style.display = 'flex';

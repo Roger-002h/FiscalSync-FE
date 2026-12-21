@@ -329,12 +329,16 @@ function createWindow() {
             dirDestino = _feDirTemporalDescargas();
             _feContextos[partition] = Object.assign({}, ctx, {
               ultimoJsonBase: path.basename(originalName, ext),
-              ultimaCarpetaFecha: null // se resuelve recién al terminar la descarga (ver 'done')
+              ultimaCarpetaFecha: null, // se resuelve recién al terminar la descarga (ver 'done')
+              renombrado: null
             });
           } else if (ext === '.pdf') {
             // Punto 6 — el PDF usa como base el nombre del último .json
             // descargado, cambiando únicamente la extensión.
-            const base = ctx.ultimoJsonBase || path.basename(originalName, ext);
+            let base = ctx.ultimoJsonBase || path.basename(originalName, ext);
+            if (!_feLeerRenombrarDte() && ctx.renombrado && base === ctx.renombrado.final) {
+              base = ctx.renombrado.original;
+            }
             destName = sanitizeFolderName(base) + '.pdf';
             if (ctx.ultimaCarpetaFecha) {
               dirDestino = ctx.ultimaCarpetaFecha;
@@ -366,7 +370,20 @@ function createWindow() {
               let destinoJson;
               if (ubic.ok) {
                 carpetaFecha = ubic.carpetaFecha;
-                destinoJson = path.join(carpetaFecha, path.basename(destPath));
+                const extJson = path.extname(destPath);
+                const baseOriginal = path.basename(destPath, extJson);
+                const nombre = _feNombreBaseDocumento(destPath, carpetaFecha, baseOriginal);
+                if (nombre.aviso) avisoUbicacion = nombre.aviso;
+                destinoJson = path.join(carpetaFecha, nombre.base + extJson);
+                if (nombre.base !== baseOriginal) {
+                  // El .pdf que venga después hereda este nombre.
+                  const renombrado = { original: baseOriginal, final: nombre.base, carpeta: carpetaFecha };
+                  _feContextos[partition] = Object.assign({}, _feContextoDe(partition), {
+                    ultimoJsonBase: nombre.base,
+                    renombrado: renombrado
+                  });
+                  _feAlinearPdf(path.join(_feFacturacionDirSinCrear(_feMesLabelPorDefecto(), ctx.empresaNombre), baseOriginal + '.pdf'), renombrado);
+                }
               } else {
                 // Sin fecEmi válida no se puede saber el mes: se guarda en
                 // la raíz de Facturacion del mes actual (igual que antes
@@ -393,6 +410,13 @@ function createWindow() {
               _feContextos[partition] = Object.assign({}, ctxActual, {
                 ultimaCarpetaFecha: carpetaFecha || (ubic.ok ? null : path.dirname(destinoJson))
               });
+            }
+
+            if (state === 'completed' && ext === '.pdf') {
+              const ren = _feContextoDe(partition).renombrado;
+              if (ren && _feLeerRenombrarDte() && destName === sanitizeFolderName(ren.original) + '.pdf') {
+                rutaFinal = _feAlinearPdf(destPath, ren);
+              }
             }
 
             if (mainWindowRef && !mainWindowRef.isDestroyed()) {
@@ -829,6 +853,113 @@ function _feDirTemporalDescargas() {
   return d;
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// RENOMBRAR DOCUMENTOS DTE (opcional, apagado por defecto)
+// Solo afecta a documentos nuevos: DTE-[tipo]-[correlativo con sus ceros].
+// ══════════════════════════════════════════════════════════════════════
+function _feRutaConfigNombreDte() {
+  return path.join(app.getPath('userData'), 'rename-dte-config.json');
+}
+
+function _feLeerRenombrarDte() {
+  try {
+    return JSON.parse(fs.readFileSync(_feRutaConfigNombreDte(), 'utf8')).renombrar === true;
+  } catch (e) {
+    return false;
+  }
+}
+
+ipcMain.handle('fe-get-renombrar-dte', async () => ({ ok: true, renombrar: _feLeerRenombrarDte() }));
+
+ipcMain.handle('fe-set-renombrar-dte', async (event, enabled) => {
+  try {
+    const renombrar = (enabled === true);
+    fs.writeFileSync(_feRutaConfigNombreDte(), JSON.stringify({ renombrar: renombrar }, null, 2), 'utf8');
+    return { ok: true, renombrar: renombrar };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+function _feLeerIdentificacion(jsonPath) {
+  try {
+    const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8').replace(/^\uFEFF/, ''));
+    return (data && data.identificacion) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function _feCodigoDe(jsonPath) {
+  const ident = _feLeerIdentificacion(jsonPath);
+  return String((ident && ident.codigoGeneracion) || '').toUpperCase();
+}
+
+// null si el número de control no tiene el formato esperado o no concuerda con tipoDte.
+function _feNombreCortoDte(ident) {
+  const m = /^DTE-(\d{2})-[A-Z0-9]{8}-(\d{15})$/.exec(String((ident && ident.numeroControl) || ''));
+  if (!m || m[1] !== String(ident.tipoDte)) return null;
+  return 'DTE-' + m[1] + '-' + m[2];
+}
+
+// Primer .json (en dir o sus subcarpetas) con ese Código de Generación.
+function _feBuscarJsonPorCodigo(dir, codigo) {
+  const buscado = String(codigo || '').toUpperCase();
+  if (!buscado) return null;
+  const jsons = {};
+  _feListarArchivosRecursivo(dir, '.json', jsons);
+  for (const base in jsons) {
+    for (const p of jsons[base]) {
+      if (_feCodigoDe(p) === buscado) return p;
+    }
+  }
+  return null;
+}
+
+// Decide el nombre base del .json recién descargado.
+function _feNombreBaseDocumento(tempPath, carpetaFecha, baseOriginal) {
+  // Apagado: siempre el nombre original (Código de Generación).
+  if (!_feLeerRenombrarDte()) return { base: baseOriginal };
+  const codigo = _feCodigoDe(tempPath);
+  // Documento ya guardado: se reutiliza su nombre (no se crea otra copia).
+  const existente = _feBuscarJsonPorCodigo(carpetaFecha, codigo);
+  if (existente) return { base: path.basename(existente, path.extname(existente)) };
+
+  const corto = _feNombreCortoDte(_feLeerIdentificacion(tempPath));
+  if (!corto || !codigo) {
+    return { base: baseOriginal, aviso: 'No se pudo renombrar (datos del JSON incompletos o inconsistentes). Se conservó el nombre original.' };
+  }
+  // carpetaFecha = Facturacion/[Tipo]/[Fecha]: se revisa toda la Facturacion del mes.
+  const facturacionDir = path.dirname(path.dirname(carpetaFecha));
+  const jsons = {};
+  const pdfs = {};
+  _feListarArchivosRecursivo(facturacionDir, '.json', jsons);
+  _feListarArchivosRecursivo(facturacionDir, '.pdf', pdfs);
+  const clave = corto.toLowerCase();
+  const mismos = (mapa) => Object.keys(mapa).filter((b) => b.toLowerCase() === clave)
+    .reduce((todos, b) => todos.concat(mapa[b]), []);
+  const jsonsIguales = mismos(jsons);
+  const ocupado = jsonsIguales.some((p) => _feCodigoDe(p) !== codigo)
+    || (jsonsIguales.length === 0 && mismos(pdfs).length > 0);
+  if (ocupado) {
+    return { base: baseOriginal, aviso: 'Ya existe otro documento llamado ' + corto + '. Se conservó el nombre original.' };
+  }
+  return { base: corto };
+}
+
+// Si el .pdf llegó antes de terminar el .json, se le da el mismo nombre final.
+function _feAlinearPdf(pdfPath, renombrado) {
+  try {
+    const destino = path.join(renombrado.carpeta, renombrado.final + '.pdf');
+    if (!fs.existsSync(pdfPath) || fs.existsSync(destino)) return pdfPath;
+    _feMoverArchivo(pdfPath, destino);
+    return destino;
+  } catch (e) {
+    console.warn('[Facturación Electrónica] No se pudo renombrar el .pdf:', e.message);
+    return pdfPath;
+  }
+}
+
 // Mueve un archivo; si origen y destino están en unidades distintas
 // (rename falla con EXDEV) copia y elimina el original.
 function _feMoverArchivo(origen, destino) {
@@ -1253,7 +1384,15 @@ function _feOrganizarPorMes(rootDir) {
           let pdfPath = candidatos.find((p) => path.dirname(p) === path.dirname(jsonPath));
           if (!pdfPath && candidatos.length === 1) pdfPath = candidatos[0];
 
-          _feMoverConservandoReciente(jsonPath, path.join(destDir, path.basename(jsonPath)));
+          // Nunca reemplazar un documento DISTINTO que tenga el mismo nombre.
+          const jsonDestino = path.join(destDir, path.basename(jsonPath));
+          if (fs.existsSync(jsonDestino)) {
+            const codigoOrigen = _feCodigoDe(jsonPath);
+            if (!codigoOrigen || codigoOrigen !== _feCodigoDe(jsonDestino)) continue;
+          } else if (pdfPath && /^DTE-\d{2}-\d{15}$/i.test(base) && fs.existsSync(path.join(destDir, path.basename(pdfPath)))) {
+            continue;
+          }
+          _feMoverConservandoReciente(jsonPath, jsonDestino);
           if (pdfPath && fs.existsSync(pdfPath)) {
             _feMoverConservandoReciente(pdfPath, path.join(destDir, path.basename(pdfPath)));
           }
@@ -1385,6 +1524,20 @@ ipcMain.handle('fe-resolver-adjuntos-correo', async (event, { pdfPath, jsonPath,
     const dir  = _feFacturacionDirSinCrear(mesLabel, empresaNombre); // solo busca: no crea carpetas
     const pdf  = _feResolverUnAdjunto(pdfPath  || '', dir, codigoBase, '.pdf');
     const json = _feResolverUnAdjunto(jsonPath || '', dir, codigoBase, '.json');
+    // Si falta alguno, se busca en TODAS las carpetas de mes de la empresa (desde
+    // Facturación Electrónica mesLabel no identifica un mes real), por nombre
+    // original y por el código escrito dentro del JSON (nombre corto).
+    if (!json.path || !pdf.path) {
+      const dirs = codigoBase ? _feVentasListarFacturacionDirs(String(empresaNombre || ''), 2000, 2100) : [];
+      for (const facDir of dirs) {
+        const hallado = _feBuscarJsonPorCodigo(facDir, codigoBase);
+        if (!hallado) continue;
+        const pdfPar = hallado.slice(0, -path.extname(hallado).length) + '.pdf';
+        if (!json.path) { json.path = hallado; json.origen = 'facturacion'; }
+        if (!pdf.path && fs.existsSync(pdfPar)) { pdf.path = pdfPar; pdf.origen = 'facturacion'; }
+        break;
+      }
+    }
     return {
       ok: true,
       pdfPath:   pdf.path,

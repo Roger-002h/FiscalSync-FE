@@ -44,6 +44,10 @@ contextBridge.exposeInMainWorld('fiscalAPI', {
     getPendingWhatsNew: () => ipcRenderer.invoke('get-pending-whats-new'),
     clearPendingWhatsNew: () => ipcRenderer.invoke('clear-pending-whats-new'),
 
+    // ── Renombrar documentos DTE (Admin → Sistema) ──────────────────────
+    getRenombrarDte: () => ipcRenderer.invoke('fe-get-renombrar-dte'),
+    setRenombrarDte: (enabled) => ipcRenderer.invoke('fe-set-renombrar-dte', enabled),
+
     // ── Configuración de rutas de exportación ───────────────────────────
     getExportConfig: () => ipcRenderer.invoke('get-export-config'),
     setExportConfig: (cfg) => ipcRenderer.invoke('set-export-config', cfg),
